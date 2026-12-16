@@ -40,7 +40,7 @@ jobs:
       # The controller embeds the built dashboard.
       - run: npm ci --no-audit --no-fund && npm run build
         working-directory: apps/dashboard
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: Python environment the tests start
         run: |
           uv venv .venv-ml
@@ -57,7 +57,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: Bridge tests
         run: |
           uv venv .venv-bridge
