@@ -1,0 +1,61 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/dashboard/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      # The controller embeds the built dashboard.
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: apps/dashboard
+      - run: cargo test --workspace --locked
+  python:
+    name: Python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: Bridge tests
+        run: |
+          uv venv .venv-bridge
+          uv pip install --python .venv-bridge/bin/python google-colab-cli==0.8.0 pytest
+          cd bridge && ../.venv-bridge/bin/python -m pytest -q
+      - name: SDK tests
+        run: |
+          uv venv .venv-ml
+          uv pip install --python .venv-ml/bin/python torch numpy pytest jupyterlab ipykernel transformers \
+            --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+          .venv-ml/bin/python -m pytest -q --durations=5 python/tests

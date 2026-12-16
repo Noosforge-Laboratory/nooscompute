@@ -1,7 +1,17 @@
 # NoosCompute
 
+**English** · [Tiếng Việt](README.vi.md)
+
 A local controller for GPU runtimes: verified Colab connections, real telemetry, and
 distributed training jobs submitted from JupyterLab.
+
+![The GPUs page of the NoosCompute dashboard](docs/images/gpus.jpg)
+
+| Jupyter | System Map |
+|---|---|
+| ![Jupyter page](docs/images/jupyter.jpg) | ![System Map page](docs/images/system-map.jpg) |
+
+Screenshots are from a fresh install with nothing connected.
 
 ## Set up
 
@@ -162,3 +172,7 @@ Continue on a new runtime with `resume_from=old_job`.
 
 Google sign-ins are stored in the system keyring. The API listens on 127.0.0.1 and needs the
 token in `~/.config/nooscompute/token`. `scripts/test.sh` runs every test.
+
+## License
+
+[Apache-2.0](LICENSE). See the [contributing guide](https://github.com/Noosforge-Laboratory/.github/blob/main/CONTRIBUTING.md).
