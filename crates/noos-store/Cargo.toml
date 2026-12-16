@@ -1,0 +1,15 @@
+[package]
+name = "noos-store"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+noos-core.workspace = true
+sqlx.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

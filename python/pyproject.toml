@@ -1,0 +1,17 @@
+[project]
+name = "nooscompute"
+version = "0.1.0"
+description = "Client and distributed training helpers for NoosCompute"
+requires-python = ">=3.10"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project.scripts]
+noos-jupyter = "nooscompute.kaggle_kernel.server:main"
+noos-ollama = "nooscompute.kaggle_kernel.ollama:main"
+
+[project.optional-dependencies]
+jupyter = ["ipykernel>=7", "tornado", "jupyterlab"]

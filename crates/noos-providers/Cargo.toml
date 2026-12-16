@@ -1,0 +1,20 @@
+[package]
+name = "noos-providers"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+noos-core.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

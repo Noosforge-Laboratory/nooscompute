@@ -1,0 +1,9 @@
+target/
+node_modules/
+dist/
+.venv*/
+__pycache__/
+*.egg-info/
+*.db*
+.env
+.pytest_cache/

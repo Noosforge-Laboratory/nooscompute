@@ -1,0 +1,80 @@
+import { useEffect, useState } from "react";
+import { api, type GpuEvent, type Job, type Kaggle, type Metric } from "./api";
+import type { Act } from "./App";
+import { Chart } from "./charts";
+import { ago, num, type Point } from "./format";
+import { Button, Card, Empty, Status } from "./ui";
+
+const PROVIDER: Record<string, string> = { kaggle: "Kaggle 2× T4", colab: "Colab", local_cpu: "Local CPU test" };
+type Detail = { id: string; metrics: Metric[]; gpus: GpuEvent[]; log: string };
+
+/** tick changes on every job event; reloading at most once a second keeps fast jobs cheap. */
+function useThrottled(tick: number) {
+  const [value, setValue] = useState(tick);
+  useEffect(() => {
+    if (value === tick) return;
+    const t = setTimeout(() => setValue(tick), 1000);
+    return () => clearTimeout(t);
+  }, [value === tick]); // eslint-disable-line -- later ticks must not restart the timer
+  return value;
+}
+
+/** e.g. "DDP × 2", "Pipeline × 2", "Hybrid 2 data × 2 stages" */
+function layout(s: Job["spec"]) {
+  if (s.strategy === "hybrid") return `Hybrid ${s.data_parallel} data × ${s.pipeline_parallel} stages`;
+  if (s.strategy === "pipeline") return `Pipeline × ${s.pipeline_parallel}`;
+  return `${s.strategy.toUpperCase()} × ${s.data_parallel}`;
+}
+
+export function Jobs({ tick, act }: { tick: number; act: Act }) {
+  const reload = useThrottled(tick);
+  const [jobs, setJobs] = useState<Job[]>(), [selected, setSelected] = useState<string>();
+  const [kaggle, setKaggle] = useState<Kaggle | string>(), [detail, setDetail] = useState<Detail>();
+  const current = jobs?.find((j) => j.id === selected) ?? jobs?.[0];
+
+  useEffect(() => void api<Kaggle>("/providers/kaggle").then(setKaggle, (e: Error) => setKaggle(e.message)), []);
+  useEffect(() => void api<Job[]>("/jobs").then(setJobs, () => {}), [reload]);
+  useEffect(() => {
+    const id = current?.id;
+    if (!id) return;
+    let stale = false;
+    Promise.all([api<Metric[]>(`/jobs/${id}/events?type=metric`), api<GpuEvent[]>(`/jobs/${id}/events?type=gpu`), api<{ text: string }>(`/jobs/${id}/logs?tail=200`)])
+      .then(([metrics, gpus, log]) => stale || setDetail({ id, metrics, gpus, log: log.text }), () => {});
+    return () => { stale = true; };
+  }, [current?.id, reload]);
+
+  if (!jobs) return <Empty>Loading…</Empty>;
+  const d = detail?.id === current?.id ? detail : undefined;
+  const line = (f: (m: Metric) => number | null): Point[] => (d?.metrics ?? []).map((m) => ({ t: m.step, a: f(m), b: null }));
+  const gpu = (f: (g: GpuEvent["gpus"][number]) => number | null): Point[] =>
+    (d?.gpus ?? []).map((e) => ({ t: e.at * 1000, a: e.gpus[0] ? f(e.gpus[0]) : null, b: e.gpus[1] ? f(e.gpus[1]) : null }));
+
+  return <>
+    <p className="text-ink2">{kaggle == null ? "Checking Kaggle…" : typeof kaggle === "string" ? kaggle
+      : `Kaggle: ${kaggle.user} · GPU quota this week: ${num(kaggle.gpu_hours_used, "", 1)} of ${num(kaggle.gpu_hours_total, " h", 1)} used`}</p>
+    <Card title="Jobs">
+      {!jobs.length ? <Empty>No jobs yet. Submit one from JupyterLab with compute.submit(…).</Empty> :
+        <div className="overflow-x-auto"><table className="w-full"><thead className="text-left text-ink2"><tr><th>Name</th><th>Runs on</th><th>Layout</th><th>State</th><th>Created</th><th /></tr></thead>
+          <tbody>{jobs.map((j) => <tr key={j.id} className={`border-t border-line ${j.id === current?.id ? "bg-page" : ""}`}>
+            <td className="py-2"><button className="font-medium underline" onClick={() => setSelected(j.id)}>{j.spec.name}</button></td>
+            <td>{PROVIDER[j.spec.provider] ?? j.spec.provider}</td>
+            <td>{layout(j.spec)}, {j.spec.mixed_precision === "no" ? "fp32" : j.spec.mixed_precision}</td>
+            <td><Status value={j.state} />{j.error && <div className="text-xs text-ink2">{j.error}</div>}</td><td>{ago(j.created_at)}</td>
+            <td className="space-x-2 text-right whitespace-nowrap">{j.url && <a className="underline" href={j.url} target="_blank" rel="noreferrer">Open on Kaggle</a>}
+              {j.state === "created" && <Button onClick={() => act(() => api(`/jobs/${j.id}/start`, "POST"))}>Start</Button>}
+              {j.spec.provider !== "kaggle" && j.state === "running" && <Button onClick={() => act(() => api(`/jobs/${j.id}/cancel`, "POST"))}>Cancel</Button>}</td>
+          </tr>)}</tbody></table></div>}
+    </Card>
+    {current && d && <>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Chart steps title="Loss" unit="" digits={2} data={line((m) => m.loss)} />
+        <Chart steps title="Throughput" unit="/s" data={line((m) => m.samples_per_s)} />
+        <Chart steps title="Step time" unit=" ms" digits={1} data={line((m) => m.step_time_s == null ? null : m.step_time_s * 1000)} />
+        <Chart steps title="Learning rate" unit="" digits={5} data={line((m) => m.lr)} />
+        <Chart title="GPU utilization" unit="%" max={100} names={["GPU 0", "GPU 1"]} data={gpu((g) => g.utilization_pct)} />
+        <Chart title="VRAM used per GPU" unit=" GiB" digits={1} names={["GPU 0", "GPU 1"]} data={gpu((g) => g.memory_used_mib == null ? null : g.memory_used_mib / 1024)} />
+      </div>
+      <Card title="Log (last 200 lines)"><pre className="max-h-96 overflow-auto text-xs whitespace-pre-wrap">{d.log || "No output yet."}</pre></Card>
+    </>}
+  </>;
+}
