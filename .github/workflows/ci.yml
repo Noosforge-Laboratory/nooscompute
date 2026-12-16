@@ -46,6 +46,8 @@ jobs:
           uv venv .venv-ml
           uv pip install --python .venv-ml/bin/python torch numpy pytest jupyterlab ipykernel transformers \
             --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+      # vertical_slice.rs looks for Jupyter in ~/jupyter-env.
+      - run: ln -s "$PWD/.venv-ml" ~/jupyter-env
       - name: SSH server the tests start
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server && sudo mkdir -p /run/sshd
       - run: cargo test --workspace --locked
