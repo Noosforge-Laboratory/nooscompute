@@ -14,4 +14,4 @@ noos-jupyter = "nooscompute.kaggle_kernel.server:main"
 noos-ollama = "nooscompute.kaggle_kernel.ollama:main"
 
 [project.optional-dependencies]
-jupyter = ["ipykernel>=7", "tornado", "jupyterlab"]
+jupyter = ["ipykernel>=7", "psutil", "tornado", "jupyterlab"]

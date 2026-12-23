@@ -140,8 +140,8 @@ pub fn router(cluster: Arc<Cluster>, jobs: Arc<Jobs>, services: Arc<Services>, t
 
 /// Which build is running, so that `noos` can tell when a newer one is on disk.
 async fn controller() -> Json<Value> {
-    use std::{os::unix::fs::MetadataExt, sync::LazyLock};
-    static BUILD: LazyLock<Option<String>> = LazyLock::new(|| std::fs::metadata("/proc/self/exe").ok().map(|m| format!("{}.{}", m.mtime(), m.mtime_nsec())));
+    use std::sync::LazyLock;
+    static BUILD: LazyLock<Option<String>> = LazyLock::new(|| crate::platform::build_id(&crate::platform::own_program().ok()?));
     Json(json!({"build": *BUILD, "pid": std::process::id()}))
 }
 

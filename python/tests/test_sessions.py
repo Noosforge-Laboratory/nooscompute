@@ -15,6 +15,7 @@ import pytest
 
 pytest.importorskip("torch")
 import test_kaggle_kernel as base
+from conftest import WINDOWS, user_folder
 from test_kaggle_kernel import Notebook, Session
 
 
@@ -119,7 +120,7 @@ def test_training_continues_on_another_gpu(world):
     # The optimizer still updates this model.
     assert "True" in book.ok("print(optimizer.param_groups[0]['params'][0] is next(model.parameters()), len(first) == 5)")
     files = list((home / ".local/share/nooscompute/sessions").glob("*/*"))
-    assert files and all(f.stat().st_mode & 0o077 == 0 for f in files)
+    assert files and (WINDOWS or all(f.stat().st_mode & 0o077 == 0 for f in files))
 
 
 def test_moves_between_cells_when_asked(world):
@@ -156,7 +157,7 @@ def test_monitor_ends_with_the_controller(world):
     _, one, *_ , home, _ = world
     probe = "import json; print('NOOS_PROBE ' + json.dumps({'cpu_cores': 1}))"
     p = subprocess.Popen([sys.executable, "-m", "nooscompute.kaggle_kernel.monitor"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                         env={**os.environ, "HOME": str(home), "PYTHONPATH": str(Path(__file__).parents[1] / "src")})
+                         env={**os.environ, **user_folder(home), "PYTHONPATH": str(Path(__file__).parents[1] / "src")})
     p.stdin.write(json.dumps({"url": one.url, "name": "Kaggle", "probe": probe, "every": 1}) + "\n"), p.stdin.flush()
     assert json.loads(p.stdout.readline())["sample"]["cpu_cores"] == 1
     assert len(one.kernels()) == 1

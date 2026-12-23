@@ -5,8 +5,10 @@ use noos_providers::{bridge::Bridge, kaggle::Kaggle};
 use noos_store::Store;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Stdio, sync::Arc, time::Duration};
+use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
+#[cfg(unix)]
+use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -16,11 +18,11 @@ struct World { http: Client, base: String, store: Store, targets: Arc<Targets>, 
 
 impl World {
     async fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = noos_controller::platform::canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
         let home = std::env::temp_dir().join(format!("noos-{}", Uuid::new_v4()));
         fs::create_dir_all(home.join(".config/nooscompute")).unwrap();
-        let (port, python) = (free_port(), root.join(".venv-ml/bin/python"));
-        let (store, bridge) = (Store::in_memory().await.unwrap(), Bridge::new("python3".into(), "/nonexistent".into()));
+        let (port, python) = (free_port(), noos_controller::platform::venv(&root.join(".venv-ml"), "python"));
+        let (store, bridge) = (Store::in_memory().await.unwrap(), Bridge::new(python.clone(), "/nonexistent".into()));
         let cluster = Cluster::new(Uuid::new_v4(), store.clone(), bridge.clone(), Config::default()).await.unwrap();
         let paths = JobPaths { data: "/nonexistent".into(), package: "/nonexistent".into(), python: "/nonexistent".into(), colab_root: "/nonexistent".into() };
         let jobs = Jobs::new(cluster.clone(), Kaggle(bridge), paths);
@@ -107,13 +109,16 @@ async fn this_computer_is_watched_while_in_use() {
     fs::remove_dir_all(&w.home).unwrap();
 }
 
+#[cfg(unix)]
 struct Sshd { _child: tokio::process::Child, port: u16, dir: PathBuf }
 
+#[cfg(unix)]
 fn keygen(path: &Path) {
     assert!(std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(path).status().unwrap().success());
 }
 
 /// Runs as this user on 127.0.0.1 and accepts one key made for the test.
+#[cfg(unix)]
 async fn sshd(dir: &Path, port: u16, home: &Path) -> Sshd {
     let python = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.venv-ml/bin").canonicalize().unwrap();
     let config = format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {0}/host\nAuthorizedKeysFile {0}/client.pub\nPidFile none\nUsePAM no\n\
@@ -128,6 +133,7 @@ async fn sshd(dir: &Path, port: u16, home: &Path) -> Sshd {
     Sshd { _child: child, port, dir: dir.into() }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn rented_machine_over_ssh() {
     if !Path::new("/usr/sbin/sshd").exists() { eprintln!("skipped: no sshd"); return }

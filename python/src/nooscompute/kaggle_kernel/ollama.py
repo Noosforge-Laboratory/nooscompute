@@ -5,7 +5,6 @@ import asyncio
 import base64
 import json
 import re
-import signal
 import sys
 from urllib.parse import urlsplit
 
@@ -14,7 +13,7 @@ from tornado.iostream import StreamClosedError
 from tornado.netutil import bind_sockets
 from tornado.web import Application, RequestHandler
 
-from .connection import URL_FILE, Connection, Lost
+from .connection import URL_FILE, Connection, Lost, break_interrupts, stop_event
 from .server import connect_kaggle
 
 MODEL = "qwen3.6:35b"
@@ -188,9 +187,7 @@ class Api(Local):
 async def run(a):
     url = URL_FILE.read_text().strip()
     c = Connection(url)
-    remote, downloads, stop = Remote(c), Downloads(url), asyncio.Event()
-    for s in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(s, stop.set)
+    remote, downloads, stop = Remote(c), Downloads(url), stop_event()
     sockets = bind_sockets(a.port, "127.0.0.1")  # First, so a busy port is found before a long download.
     stopping = asyncio.ensure_future(stop.wait())
     try:
@@ -252,6 +249,7 @@ GPU hours are used until you also stop the session on kaggle.com.""", flush=True
 
 
 def main():
+    break_interrupts()
     p = argparse.ArgumentParser(prog="noos-ollama", description=__doc__)
     p.add_argument("model", nargs="?", default=MODEL, help=f"a model from ollama.com/library (default: {MODEL})")
     p.add_argument("--serve-only", action="store_true", help="start Ollama without loading a model")

@@ -3,7 +3,6 @@ import http.cookiejar
 import json
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -14,7 +13,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import psutil
 import pytest
+from conftest import NEW_GROUP, WINDOWS, interrupt, kill_group, user_folder
 from jupyter_client.manager import KernelManager
 
 SRC = Path(__file__).parents[1] / "src"
@@ -40,7 +41,7 @@ class Session:
         self.process = subprocess.Popen(
             [sys.executable, "-m", "jupyter_server", "--no-browser", f"--port={self.port}", "--ServerApp.port_retries=0",
              f"--IdentityProvider.token={token}", "--ServerApp.password=", "--ServerApp.base_url=/k/secret/proxy", f"--ServerApp.root_dir={folder}"],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NEW_GROUP)
         for _ in range(120):
             try:
                 self.kernels()
@@ -54,7 +55,7 @@ class Session:
 
     def stop(self):
         if self.process.poll() is None:
-            os.killpg(self.process.pid, signal.SIGKILL)
+            kill_group(self.process)
             self.process.wait()
 
 
@@ -107,7 +108,7 @@ class Notebook:
         self.manager = KernelManager()
         self.manager.kernel_spec.argv = [sys.executable, "-m", "nooscompute.kaggle_kernel", "-f", "{connection_file}"]
         self.manager.kernel_spec.interrupt_mode = "message"
-        self.manager.start_kernel(cwd=folder, env={**os.environ, "HOME": str(home), "PYTHONPATH": str(SRC), "NOOS_CONTROLLER": CONTROLLER["url"]})
+        self.manager.start_kernel(cwd=folder, env={**os.environ, **user_folder(home), "PYTHONPATH": str(SRC), "NOOS_CONTROLLER": CONTROLLER["url"]})
         self.client = self.manager.client()
         self.client.start_channels()
         self.client.wait_for_ready(30)
@@ -157,7 +158,7 @@ def test_runs_code_remotely(place):
     assert "Run > Kaggle Jupyter Server" in text and "NO GPU" in text and str(there) in text
     assert book.prompts[0]["password"] is True
     saved = home / ".config/nooscompute/kaggle-session"
-    assert saved.read_text() == session.url and saved.stat().st_mode & 0o777 == 0o600
+    assert saved.read_text() == session.url and (WINDOWS or saved.stat().st_mode & 0o777 == 0o600)
 
     assert book.ok("print(x + 1)") == "42\n", "variables persist and nothing asks again"
     book.ok("x + 2")
@@ -172,7 +173,7 @@ def test_runs_code_remotely(place):
     assert "works like a password" in book.fails("%kaggle connect https://x.invalid/secret")
     assert "Unknown command" in book.fails("%kaggle nonsense")
 
-    id = book.client.execute("import time\nprint('started', flush=True)\ntime.sleep(60)")
+    id = book.client.execute("import time\nprint('started', flush=True)\nfor _ in range(600): time.sleep(.1)")
     while book.client.get_iopub_msg(timeout=30)["msg_type"] != "stream":
         pass
     book.manager.interrupt_kernel()
@@ -191,7 +192,8 @@ def test_files_stay_in_step(place, tmp_path):
     (folder / "data").mkdir()
     blob = os.urandom(5 << 20)
     (folder / "data/in.bin").write_bytes(blob)
-    (folder / "link").symlink_to("/etc/hostname")
+    if not WINDOWS:  # Making links needs administrator rights there.
+        (folder / "link").symlink_to("/etc/hostname")
     book.ok("print('nothing is sent unasked')")
     assert list(there.iterdir()) == []
 
@@ -216,6 +218,8 @@ def test_files_stay_in_step(place, tmp_path):
     assert (folder / "both.txt").read_text() == "local" and (folder / "both.from-kaggle.txt").read_text() == "remote"
 
     assert "outside the notebook's folder" in book.fails("%kaggle sync ..")
+    if WINDOWS:
+        return
     book.ok("os.makedirs('../elsewhere', exist_ok=True); os.symlink('/etc/hostname', 'evil')")
     assert not (folder / "evil").exists()
 
@@ -305,7 +309,7 @@ LlamaForCausalLM(LlamaConfig(vocab_size=257, hidden_size=32, intermediate_size=3
     subprocess.run([sys.executable, "-c", build, model], check=True, capture_output=True)
     book, *_ = place
     assert "No language model is loaded" in book.fails("%%lm\nhello")
-    assert "Loaded" in book.ok(f"%lm load {model}", timeout=180)
+    assert "Loaded" in book.ok(f'%lm load "{model}"', timeout=180)
     book.ok("%%lm\nit's \"quoted\"\nand has two lines", timeout=180)
     assert book.ok("import noos; print([m['role'] for m in noos._LM.messages], noos._LM.messages[0]['content'])") \
         == "['user', 'assistant'] it's \"quoted\"\nand has two lines\n"
@@ -317,10 +321,10 @@ def test_quick_connect_prints_a_working_token(tmp_path):
     session = Session(tmp_path / "server")
     home, port = tmp_path / "home", free_port()
     (home / "nb").mkdir(parents=True)
-    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("JUPYTER", "XDG"))}, "HOME": str(home), "PYTHONPATH": str(SRC)}
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("JUPYTER", "XDG"))}, **user_folder(home), "PYTHONPATH": str(SRC)}
     command = [sys.executable, "-m", "nooscompute.kaggle_kernel.server", str(home / "nb"), f"--port={port}"]
     start = lambda: subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True, start_new_session=True)
+                                     text=True, **NEW_GROUP)
     first = start()
     try:
         first.stdin.write("https://127.0.0.1:1/wrong\n" + session.url + "\n")
@@ -339,13 +343,13 @@ def test_quick_connect_prints_a_working_token(tmp_path):
         assert specs["default"] == "nooscompute-kaggle" and "nooscompute-kaggle" in specs["kernelspecs"]
         with pytest.raises(urllib.error.HTTPError):
             get("/api/kernelspecs", "wrong")
-        assert token not in subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        assert token not in "\n".join(" ".join(p.info["cmdline"] or []) for p in psutil.process_iter(["cmdline"]))
 
         again = start()
         out, _ = again.communicate(timeout=60)
         assert again.returncode == 0 and "running already" in out and token in out and "Paste" not in out
     finally:
-        os.killpg(first.pid, signal.SIGTERM)
+        interrupt(first)
         first.wait(20)
         session.stop()
 

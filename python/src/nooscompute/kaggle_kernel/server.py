@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from .__main__ import HOW, _describe, install
-from .connection import URL_FILE, Connection, Lost, write_private
+from .connection import URL_FILE, Connection, Lost, break_interrupts, write_private
 
 TOKEN_FILE = Path.home() / ".config/nooscompute/jupyter-token"
 
@@ -45,9 +45,11 @@ def connect_kaggle(fresh, ask=True):
     if not ask:
         return False
     print(HOW)
+    # On Windows getpass only reads the keyboard and would wait forever when the input comes from a pipe.
+    ask_hidden = input if os.name == "nt" and not sys.stdin.isatty() else getpass.getpass
     while True:
         try:
-            url = getpass.getpass("Kaggle URL (hidden; Enter to skip): ").strip()
+            url = ask_hidden("Kaggle URL (hidden; Enter to skip): ").strip()
         except EOFError:
             url = ""
         if not url:
@@ -76,7 +78,22 @@ def _answers(address, token):
         return False
 
 
+def _end(child, address, token):
+    if os.name == "nt":
+        # terminate() would leave Jupyter no time to end its kernels.
+        request = urllib.request.Request(address + "/api/shutdown", b"", {"Authorization": f"token {token}"})
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10).close()
+            child.wait(30)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    child.terminate()
+    child.wait()
+
+
 def main():
+    break_interrupts()
     p = argparse.ArgumentParser(prog="noos-jupyter", description=__doc__)
     p.add_argument("folder", nargs="?", default=".", type=Path, help="where your notebooks are (default: this folder)")
     p.add_argument("--port", type=int, default=8890)
@@ -103,7 +120,9 @@ def main():
             [sys.executable, "-m", "jupyterlab", "--no-browser", "--ServerApp.ip=127.0.0.1", f"--ServerApp.port={a.port}",
              "--ServerApp.port_retries=0", f"--ServerApp.root_dir={a.folder.resolve()}", "--Application.log_level=WARN",
              "--MultiKernelManager.default_kernel_name=nooscompute-kaggle"],
-            env={**os.environ, "JUPYTER_TOKEN": token})
+            env={**os.environ, "JUPYTER_TOKEN": token},
+            # Windows only: Ctrl+C reaches this program, which then ends Jupyter.
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         deadline = time.monotonic() + 60
         while not _answers(address, token):
             if child.poll() is not None or time.monotonic() > deadline:
@@ -121,10 +140,11 @@ Only this computer can reach it. Anyone with the token can run programs as you, 
     if child:
         print("Press Ctrl+C to stop.", flush=True)
         try:
-            sys.exit(child.wait())
+            while child.poll() is None:  # On Windows wait() would not notice Ctrl+C.
+                time.sleep(.3)
+            sys.exit(child.returncode)
         except KeyboardInterrupt:
-            child.terminate()
-            child.wait()
+            _end(child, address, token)
 
 
 if __name__ == "__main__":

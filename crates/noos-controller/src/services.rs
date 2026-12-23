@@ -1,6 +1,6 @@
 //! What runs on this computer but uses a Kaggle session: the Ollama API and JupyterLab.
 //! The Kaggle URL works like a password. It only travels over stdin and is never returned or logged.
-use crate::api::{ApiError, Reply, conflict};
+use crate::{api::{ApiError, Reply, conflict}, platform};
 use axum::{
     Json, Router,
     body::Body,
@@ -36,7 +36,7 @@ pub enum Kind { Ollama, Jupyter }
 pub(crate) enum Phase { Starting, Ready, Stopping, Stopped, Failed }
 
 struct Child {
-    pid: i32,
+    pid: u32,
     phase: Phase,
     model: Option<String>,
     log: VecDeque<String>,
@@ -92,9 +92,10 @@ impl Services {
     pub(crate) fn command(&self, module: &str) -> Command {
         let mut c = Command::new(&self.config.python);
         c.args(["-m", &format!("nooscompute.kaggle_kernel.{module}")])
-            .env("PYTHONPATH", &self.config.package).env("HOME", &self.config.home).env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONPATH", &self.config.package).env(platform::HOME, &self.config.home).env("PYTHONUNBUFFERED", "1").env("PYTHONUTF8", "1")
             .env("NOOS_CONTROLLER", format!("http://127.0.0.1:{}", self.config.port))
-            .stdout(Stdio::piped()).process_group(0);
+            .stdout(Stdio::piped());
+        platform::own_group(&mut c);
         c
     }
 
@@ -111,7 +112,7 @@ impl Services {
         drop(stdin);
         let mut answer = match tokio::time::timeout(Duration::from_secs(90), child.wait_with_output()).await {
             Ok(out) => serde_json::from_slice(&out?.stdout)
-                .unwrap_or_else(|_| json!({"ok": false, "error": "The Kaggle helper failed. Run scripts/setup.sh again."})),
+                .unwrap_or_else(|_| json!({"ok": false, "error": format!("The Kaggle helper failed. Run {} again.", platform::SETUP)})),
             Err(_) => json!({"ok": false, "error": "Kaggle did not answer within 90 seconds."}),
         };
         answer["at"] = json!(Utc::now());
@@ -125,7 +126,7 @@ impl Services {
         }
         let mut process = command.stdin(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(anyhow::Error::from)?;
         let (done, exited) = watch::channel(false);
-        children.insert(kind, Child { pid: process.id().unwrap_or(0) as i32, phase: Phase::Starting, model, log: VecDeque::new(), exited });
+        children.insert(kind, Child { pid: process.id().unwrap_or(0), phase: Phase::Starting, model, log: VecDeque::new(), exited });
         drop(children);
         let (out, err) = (process.stdout.take().expect("piped"), process.stderr.take().expect("piped"));
         for mut lines in [Lines::Out(BufReader::new(out).lines()), Lines::Err(BufReader::new(err).lines())] {
@@ -169,9 +170,9 @@ impl Services {
             }
         };
         // Like Ctrl+C: frees the GPUs on Kaggle before ending.
-        signal("-INT", &pid.to_string()).await;
+        platform::interrupt(pid).await;
         if tokio::time::timeout(Duration::from_secs(45), exited.wait_for(|e| *e)).await.is_err() {
-            signal("-KILL", &format!("-{pid}")).await;
+            platform::kill_group(pid).await;
         }
         true
     }
@@ -243,10 +244,6 @@ impl Lines {
     async fn next(&mut self) -> Option<String> {
         match self { Self::Out(l) => l.next_line().await, Self::Err(l) => l.next_line().await }.ok().flatten()
     }
-}
-
-pub(crate) async fn signal(name: &str, target: &str) {
-    let _ = Command::new("kill").args([name, "--", target]).stderr(Stdio::null()).status().await;
 }
 
 async fn session(State(s): S) -> Reply {

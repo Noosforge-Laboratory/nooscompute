@@ -1,9 +1,10 @@
 //! The one command for the whole system: start, chat, status, stop.
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
+use noos_controller::platform;
 use reqwest::Client;
 use serde_json::{Value, json};
-use std::{fs, io::{IsTerminal, Write}, os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt}, path::PathBuf, process::Stdio, time::{Duration, Instant}};
+use std::{fs, io::{IsTerminal, Write}, path::PathBuf, process::Stdio, time::{Duration, Instant}};
 
 const HELP: &str = "noos: GPU notebooks, chat and training
 
@@ -19,7 +20,7 @@ struct Noos { http: Client, home: PathBuf, port: u16, token: String }
 
 impl Noos {
     fn new() -> Result<Self> {
-        let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
+        let home = std::env::home_dir().context("cannot find your home folder")?;
         let port = std::env::var("NOOS_PORT").ok().map(|p| p.parse()).transpose().context("bad NOOS_PORT")?.unwrap_or(8765);
         let mut me = Self { http: Client::builder().no_proxy().connect_timeout(Duration::from_secs(3)).build()?, home, port, token: String::new() };
         me.read_token();
@@ -43,12 +44,12 @@ impl Noos {
     async fn running(&self) -> bool { self.call(None, "/health").await.is_ok() }
 
     async fn start(&mut self) -> Result<()> {
-        let program = std::env::current_exe()?.canonicalize()?.with_file_name("noos-controller");
+        let program = std::env::current_exe()?.canonicalize()?.with_file_name(format!("noos-controller{}", std::env::consts::EXE_SUFFIX));
         if self.running().await {
             let build = self.call(None, "/controller").await.ok().map(|v| v["build"].clone());
             match build {
                 None => eprintln!("An older NoosCompute is running. Press Ctrl+C in its terminal, then run noos again."),
-                Some(b) if fs::metadata(&program).is_ok_and(|m| b != json!(format!("{}.{}", m.mtime(), m.mtime_nsec()))) => eprintln!("NoosCompute was updated since it started. To use the new version: noos restart"),
+                Some(b) if platform::build_id(&program).is_some_and(|id| b != json!(id)) => eprintln!("NoosCompute was updated since it started. To use the new version: noos restart"),
                 _ => {}
             }
             return Ok(());
@@ -57,15 +58,17 @@ impl Noos {
             bail!("Port {} is used by another program. Choose another one with NOOS_PORT.", self.port);
         }
         let log = self.log();
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(log.parent().expect("has a folder"))?;
-        let file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&log)?;
+        platform::private_dir(log.parent().expect("has a folder"))?;
+        let file = platform::private_file().create(true).truncate(true).open(&log)?;
         // In its own session, so it stays when this terminal closes.
-        let mut child = std::process::Command::new("setsid").arg(&program)
+        let mut child = platform::detached(&program)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(file).spawn().with_context(|| format!("cannot start {}", program.display()))?;
         let began = Instant::now();
         loop {
-            self.read_token();
-            if self.running().await { return Ok(()) }
+            if self.running().await {
+                self.read_token(); // Only now: the first start creates it.
+                return Ok(());
+            }
             if child.try_wait()?.is_some() || began.elapsed() > Duration::from_secs(20) {
                 bail!("NoosCompute did not start:\n{}", fs::read_to_string(&log).unwrap_or_default());
             }
@@ -80,7 +83,7 @@ impl Noos {
         println!("Stopping...");
         for _ in 0..600 {
             // Its port closes first; it ends after Ollama and Jupyter have.
-            if pid.is_none_or(|p| !PathBuf::from(format!("/proc/{p}")).exists()) { println!("Stopped."); return Ok(()) }
+            if pid.is_none_or(|p| !platform::alive(p)) { println!("Stopped."); return Ok(()) }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         bail!("It is still stopping. See: noos logs")
@@ -88,7 +91,9 @@ impl Noos {
 
     fn open(&self) {
         println!("Dashboard: {}", self.link());
-        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if cfg!(windows) {
+            let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &self.link()]).spawn();
+        } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
             let _ = std::process::Command::new("xdg-open").arg(self.link()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
     }

@@ -62,9 +62,13 @@ def main():
         return 3
 
     env = {**os.environ, "NOOS_DEVICE": a.device, "PYTHONUNBUFFERED": "1", "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "1")}
+    # Windows often cannot find the computer by its own name, which torchrun uses by default.
+    local = ["--local_addr=127.0.0.1"] if os.name == "nt" else []
+    if os.name == "nt":  # torchrun's own list has signals that Windows does not have.
+        env.setdefault("TORCHELASTIC_SIGNALS_TO_HANDLE", "SIGTERM,SIGINT")
     child = subprocess.Popen(
         [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.nproc}",
-         "--max_restarts=0", a.script, *a.args], env=env)
+         "--max_restarts=0", *local, a.script, *a.args], env=env)
     signal.signal(signal.SIGTERM, lambda *_: child.terminate())
 
     done = threading.Event()

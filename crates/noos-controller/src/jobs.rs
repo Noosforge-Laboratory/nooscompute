@@ -1,5 +1,5 @@
 //! Job lifecycle: validate, place, run, follow the log, collect files.
-use crate::Cluster;
+use crate::{Cluster, platform};
 use anyhow::Context;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use noos_core::{scheduler::{self, Worker}, *};
@@ -211,7 +211,7 @@ impl Jobs {
         self.set(id, JobState::Cancelled, None).await;
         let group = self.local.lock().unwrap().get(&id).copied();
         if let Some(group) = group {
-            signal(group, "TERM").await;
+            platform::terminate_group(group).await;
         }
         Ok(())
     }
@@ -219,7 +219,7 @@ impl Jobs {
     pub async fn stop_local(&self) {
         let groups: Vec<u32> = self.local.lock().unwrap().values().copied().collect();
         for g in groups {
-            signal(g, "TERM").await;
+            platform::terminate_group(g).await;
         }
     }
 
@@ -233,8 +233,9 @@ impl Jobs {
         command.args(["-m", "nooscompute.launch", "--device=cpu"])
             .arg(format!("--nproc={}", job.spec.ranks()))
             .arg(dir.join("src").join(&job.spec.script)).args(&job.spec.args)
-            .current_dir(dir.join("work")).env("PYTHONPATH", &self.paths.package).envs(self.env(&job.spec))
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+            .current_dir(dir.join("work")).env("PYTHONPATH", &self.paths.package).env("PYTHONUTF8", "1").envs(self.env(&job.spec))
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        platform::own_group(&mut command);
         if let Some(from) = job.spec.resume_from {
             command.env("NOOS_RESUME_DIR", self.dir(from).join("work"));
         }
@@ -243,7 +244,7 @@ impl Jobs {
         self.local.lock().unwrap().insert(job.id, group);
         self.set(job.id, JobState::Running, None).await;
         if self.store.job(job.id).await?.is_some_and(|j| j.state == JobState::Cancelled) {
-            signal(group, "TERM").await; // Cancelled before the process existed.
+            platform::terminate_group(group).await; // Cancelled before the process existed.
         }
 
         let (sender, receiver) = mpsc::channel(256);
@@ -432,7 +433,8 @@ impl Jobs {
                     pending.push(entry.path());
                 } else if kind.is_file() {
                     let path = entry.path();
-                    found.push(json!({"name": path.strip_prefix(&root)?, "bytes": entry.metadata()?.len()}));
+                    let name = path.strip_prefix(&root)?.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/");
+                    found.push(json!({"name": name, "bytes": entry.metadata()?.len()}));
                 }
             }
         }
@@ -449,10 +451,6 @@ impl Jobs {
             _ => Err(JobError::NotFound("File")),
         }
     }
-}
-
-async fn signal(group: u32, name: &str) {
-    let _ = Command::new("kill").args([format!("-{name}"), "--".into(), format!("-{group}")]).status().await;
 }
 
 #[cfg(test)]
