@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - run: scripts/setup.sh
       - name: Start and stop
         run: target/release/noos && target/release/noos status && target/release/noos stop
@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: Bridge tests
         run: |
           uv venv .venv-bridge
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
       - name: Start and stop
         run: |
