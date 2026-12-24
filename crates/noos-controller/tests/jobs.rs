@@ -11,6 +11,10 @@ from nooscompute import Compute, NoosError
 url, repo, tmp = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 c = Compute(url, token="tok").connect()
 
+def stage(name):
+    if os.name == "nt":
+        print(f"sdk_runs_jobs: {name}", file=sys.stderr, flush=True)
+
 def refused(text, **kw):
     try: c.submit(repo / "examples/train_ddp.py", **kw)
     except NoosError as e: assert text in str(e), e
@@ -25,9 +29,13 @@ refused("4 ranks requested but only 2", data_parallel=4)
 refused("bf16", mixed_precision="bf16")
 
 # Real DDP.
+stage("DDP")
 small = ["--samples", 2000, "--width", 32, "--batch-size", 50]
 a = c.submit(repo / "examples/train_ddp.py", provider="local_cpu", args=["--epochs", 2, *small]).start()
 assert a.wait(poll=.5)["state"] == "succeeded"
+try: a._get("/recovery")
+except NoosError as e: assert "only for Colab" in str(e), e
+else: raise AssertionError("offered Colab recovery for a CPU job")
 m = a.metrics()
 assert m and m[-1]["loss"] < m[0]["loss"]
 assert {"model.pt", "checkpoint.pt"} <= {f["name"] for f in a.files()}
@@ -36,6 +44,7 @@ for bad in ("../src/train_ddp.py", "../log.txt"):
     try: a.download(bad, tmp / "x")
     except NoosError: pass
     else: raise AssertionError("escaped the job folder")
+stage("DDP resume")
 b = c.submit(repo / "examples/train_ddp.py", provider="local_cpu", args=["--epochs", 3, *small], resume_from=a).start()
 b.wait(poll=.5)
 assert b.metrics()[0]["step"] > m[-1]["step"], "must continue, not restart"
@@ -43,6 +52,7 @@ assert b.metrics()[0]["step"] > m[-1]["step"], "must continue, not restart"
 # The other strategies, each resuming the previous one's checkpoint.
 gpt, old = ["--dim", 64, "--layers", 2, "--length", 16, "--save-every", 2], None
 for n, (strategy, ranks) in enumerate([("fsdp", 2), ("pipeline", 2), ("hybrid", 4)], 1):
+    stage(strategy)
     g = c.submit(repo / "examples/train_gpt.py", strategy=strategy, provider="local_cpu", args=["--steps", 2 * n, *gpt], resume_from=old).start()
     g.wait(poll=.5)
     assert [e["step"] for e in g.metrics()] == [2 * n - 1, 2 * n], strategy
@@ -50,18 +60,25 @@ for n, (strategy, ranks) in enumerate([("fsdp", 2), ("pipeline", 2), ("hybrid", 
     old = g
 
 # Failure and cancellation.
+stage("rank failure")
 (tmp / "bad.py").write_text("from nooscompute import train\nctx = train.init()\nif ctx.rank: raise ValueError('boom')\nimport time; time.sleep(60)")
 f = c.submit(tmp / "bad.py", provider="local_cpu").start()
 try: f.wait(poll=.5)
 except NoosError as e: assert "all ranks were stopped" in str(e), e
 else: raise AssertionError("a failed rank must fail the job")
 assert "boom" in f.logs()
+stage("waiting for slow job")
 (tmp / "slow.py").write_text("import time; print('up'); time.sleep(300)")
 s = c.submit(tmp / "slow.py", provider="local_cpu").start()
-while "up" not in s.logs(): time.sleep(.3)
+deadline = time.monotonic() + 120
+while "up" not in s.logs():
+    assert time.monotonic() < deadline and s.status()["state"] not in ("failed", "succeeded"), s.logs()
+    time.sleep(.3)
+stage("cancellation")
 assert s.cancel()["state"] == "cancelled"
 
 # Kaggle lifecycle.
+stage("Kaggle")
 k = c.submit(repo / "examples/train_ddp.py", mixed_precision="fp16", datasets=["o/d"], timeout_minutes=5).start()
 k.wait(poll=.5)
 assert [e["step"] for e in k.metrics()] == [1, 2], "replayed log lines must not repeat"
@@ -93,9 +110,11 @@ async fn sdk_runs_jobs() {
     let targets = Targets::new(cluster.clone(), jobs.clone(), services.clone(), "/nonexistent".into()).unwrap();
     tokio::spawn(async move { axum::serve(listener, router(cluster, jobs, services, targets, "tok", port, "/nonexistent".into())).await.unwrap() });
 
+    // Stream failures and Windows progress even if the test process is interrupted.
     let out = tokio::process::Command::new(python).args(["-c", SCRIPT, &format!("http://127.0.0.1:{port}")])
-        .arg(&repo).arg(&tmp).env("PYTHONPATH", repo.join("python/src")).output().await.unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("SDK OK"),
-        "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        .arg(&repo).arg(&tmp).env("PYTHONPATH", repo.join("python/src"))
+        .stdout(std::process::Stdio::piped()).spawn().unwrap().wait_with_output().await.unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("SDK OK"), "SDK subprocess exited with {}\n{stdout}", out.status);
     std::fs::remove_dir_all(tmp).unwrap();
 }

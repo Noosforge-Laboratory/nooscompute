@@ -88,12 +88,14 @@ impl Jobs {
             .ok_or_else(|| JupyterError::Protocol("the runtime gave no usable answer".into()))
     }
 
-    pub(crate) async fn run_colab(&self, job: &Job) -> anyhow::Result<()> {
+    pub(crate) async fn run_colab(&self, job: &Job, checkpoint: Option<PathBuf>) -> anyhow::Result<()> {
         let r = self.colab_runtime(job).await?;
         let mut env = self.env(&job.spec);
         if let Some(from) = job.spec.resume_from {
-            let folder = self.dir(from).join("work/checkpoints");
-            let newest = checkpoints(&folder).into_iter().next().context("the checkpoint to resume from is gone")?;
+            let newest = match checkpoint {
+                Some(path) => path,
+                None => self.local_checkpoint(from, true).await?.context("no intact checkpoint to resume from")?.path,
+            };
             self.upload(&r, job.id, &newest).await.context("could not upload the checkpoint")?;
             env.insert("NOOS_RESUME_DIR", format!("{}/resume", self.colab_root(job.id)));
         }
@@ -284,7 +286,8 @@ impl Jobs {
             offset += data.len() as u64;
         }
         let remote: String = self.helper(r, id, json!({"op": "digest", "name": name})).await?;
-        ensure!(remote == format!("{:x}", hash.finalize()), "the file was damaged in transfer");
+        ensure!(remote == format!("{:x}", hash.finalize()) && name.ends_with(&format!("-{remote}.pt")),
+            "the checkpoint changed or was damaged in transfer");
         Ok(())
     }
 }

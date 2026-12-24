@@ -1,6 +1,7 @@
 mod api;
 mod cluster;
 mod colab_jobs;
+mod recovery;
 mod jobs;
 mod models;
 pub mod platform;

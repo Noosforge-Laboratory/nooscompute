@@ -161,6 +161,16 @@ Create or sync a runtime on the Colab Runtimes page first. Google can end a free
 time, so checkpoints are copied to this computer during training, at most every five minutes.
 Continue on a new runtime with `resume_from=old_job`.
 
+You can also select a failed Colab job in **Training Jobs**. The dashboard shows the last
+intact checkpoint on this computer, its step, size and save time. If necessary, connect a
+compatible runtime in **Colab Runtimes**, then return and choose **Resume Training**.
+Confirm the device to start a separate job with the original script, files and arguments.
+If the newest copy fails its SHA-256 check, NoosCompute tries the previous copy.
+
+Your script must save and load checkpoints with `ctx.save_checkpoint` and `ctx.load_checkpoint`
+as in `examples/train_ddp.py`. Steps after the last local save may run again. To change
+the code or training settings, submit a new job from the SDK with `resume_from`.
+
 ## What works
 
 | | Status |

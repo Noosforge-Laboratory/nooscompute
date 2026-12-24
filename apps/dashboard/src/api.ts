@@ -25,7 +25,12 @@ export type SyncEvent = { type: "sync"; account_id: string; runtime_id: string |
 
 export type Job = {
   id: string; state: string; error: string | null; url: string | null; created_at: string; started_at: string | null; finished_at: string | null;
-  spec: { name: string; provider: string; strategy: string; data_parallel: number; pipeline_parallel: number; mixed_precision: string; script: string };
+  spec: { name: string; provider: string; strategy: string; data_parallel: number; pipeline_parallel: number; mixed_precision: string; script: string; resume_from: string | null };
+};
+export type Recovery = {
+  checkpoint: { step: number; bytes: number; saved_at: string; fallback: boolean } | null;
+  blocked: string | null; accelerator: string | null; runtime_id: string | null;
+  needs_runtime: boolean; resumed_job_id: string | null;
 };
 export type Metric = { step: number; loss: number; lr: number | null; step_time_s: number | null; samples_per_s: number | null };
 export type GpuEvent = { at: number; gpus: { index: number; name: string; utilization_pct: number | null; memory_used_mib: number | null; memory_total_mib: number | null }[] };
