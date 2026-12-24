@@ -118,6 +118,8 @@ pub fn router(cluster: Arc<Cluster>, jobs: Arc<Jobs>, services: Arc<Services>, t
             .route("/providers/kaggle", get(kaggle))
             .route("/jobs", get(list_jobs).post(create_job).layer(DefaultBodyLimit::max(64 << 20)))
             .route("/jobs/{id}", get(get_job))
+            .route("/jobs/{id}/recovery", get(job_recovery))
+            .route("/jobs/{id}/resume", post(resume_job))
             .route("/jobs/{id}/start", post(start_job))
             .route("/jobs/{id}/cancel", post(cancel_job))
             .route("/jobs/{id}/events", get(job_events))
@@ -369,6 +371,19 @@ async fn create_job(State(j): JobsApp, Json(body): Json<NewJob>) -> Reply {
 
 async fn get_job(State(j): JobsApp, Path(id): Path<Uuid>) -> Reply {
     Ok(Json(json!(j.get(id).await?)))
+}
+
+async fn job_recovery(State(j): JobsApp, Path(id): Path<Uuid>) -> Reply {
+    Ok(Json(json!(j.recovery(id).await?)))
+}
+
+#[derive(Deserialize)]
+struct ResumeQuery {
+    runtime_id: Option<Uuid>,
+}
+
+async fn resume_job(State(j): JobsApp, Path(id): Path<Uuid>, Query(q): Query<ResumeQuery>) -> Reply {
+    Ok(Json(json!(j.resume_colab(id, q.runtime_id).await?)))
 }
 
 async fn start_job(State(j): JobsApp, Path(id): Path<Uuid>) -> Reply {

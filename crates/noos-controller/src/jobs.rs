@@ -46,6 +46,8 @@ pub struct Jobs {
     pub(crate) paths: JobPaths,
     /// Process group ids of running local jobs.
     local: Mutex<HashMap<Uuid, u32>>,
+    /// Keep runtime selection and claiming together, including starts from the SDK.
+    pub(crate) colab_start: tokio::sync::Mutex<()>,
 }
 
 /// Splits a log line into user output and a launcher event. Progress bars leave their line
@@ -98,7 +100,7 @@ fn validate(spec: &JobSpec, files: &BTreeMap<String, String>) -> Result<(), JobE
 
 impl Jobs {
     pub fn new(cluster: Arc<Cluster>, kaggle: Kaggle, paths: JobPaths) -> Arc<Self> {
-        Arc::new(Self { store: cluster.store.clone(), kaggle, paths, cluster, local: Mutex::default() })
+        Arc::new(Self { store: cluster.store.clone(), kaggle, paths, cluster, local: Mutex::default(), colab_start: Default::default() })
     }
 
     pub(crate) fn dir(&self, id: Uuid) -> PathBuf {
@@ -151,9 +153,21 @@ impl Jobs {
     }
 
     pub async fn start(self: &Arc<Self>, id: Uuid) -> Result<(), JobError> {
-        let mut job = self.get(id).await?;
+        let job = self.get(id).await?;
         if job.spec.provider == ProviderKind::Colab {
+            let _guard = self.colab_start.lock().await;
+            if self.get(id).await?.state != JobState::Created {
+                return Err(JobError::Conflict("This job was already started.".into()));
+            }
             let runtime = self.place_on_colab(&job.spec).await?;
+            return self.launch(job, Some(runtime), None).await;
+        }
+        self.launch(job, None, None).await
+    }
+
+    pub(crate) async fn launch(self: &Arc<Self>, mut job: Job, runtime: Option<Runtime>, checkpoint: Option<PathBuf>) -> Result<(), JobError> {
+        let id = job.id;
+        if let Some(runtime) = runtime {
             self.store.set_job_ref(id, &runtime.id.to_string(), "").await?;
             job.external_ref = Some(runtime.id.to_string());
         }
@@ -165,7 +179,7 @@ impl Jobs {
         tokio::spawn(async move {
             let result = match job.spec.provider {
                 ProviderKind::Kaggle => jobs.run_kaggle(&job).await,
-                ProviderKind::Colab => jobs.run_colab(&job).await,
+                ProviderKind::Colab => jobs.run_colab(&job, checkpoint).await,
                 _ => jobs.run_local(&job).await,
             };
             if let Err(e) = result {
@@ -290,13 +304,21 @@ impl Jobs {
 
     /// The job's own files plus the `nooscompute` package, base64-encoded.
     pub(crate) fn source_files(&self, id: Uuid) -> anyhow::Result<BTreeMap<String, String>> {
+        let mut files = self.submitted_files(id)?;
+        files.extend(Self::encode_files(&self.paths.package.join("nooscompute"), "nooscompute/")?);
+        Ok(files)
+    }
+
+    pub(crate) fn submitted_files(&self, id: Uuid) -> anyhow::Result<BTreeMap<String, String>> {
+        Self::encode_files(&self.dir(id).join("src"), "")
+    }
+
+    fn encode_files(folder: &Path, prefix: &str) -> anyhow::Result<BTreeMap<String, String>> {
         let mut files = BTreeMap::new();
-        for (folder, prefix) in [(self.paths.package.join("nooscompute"), "nooscompute/"), (self.dir(id).join("src"), "")] {
-            for entry in std::fs::read_dir(folder)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    files.insert(format!("{prefix}{}", entry.file_name().to_string_lossy()), BASE64_STANDARD.encode(std::fs::read(entry.path())?));
-                }
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                files.insert(format!("{prefix}{}", entry.file_name().to_string_lossy()), BASE64_STANDARD.encode(std::fs::read(entry.path())?));
             }
         }
         Ok(files)

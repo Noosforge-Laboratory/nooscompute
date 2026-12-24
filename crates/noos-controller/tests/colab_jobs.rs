@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 const SCRIPT: &str = r#"
 import json, os, pathlib, subprocess, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from nooscompute import Compute, NoosError
 url, repo, tmp = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 state = pathlib.Path(os.environ["NOOS_FAKE_STATE"])
@@ -58,6 +59,7 @@ try:
     assert a.metrics()[-1]["step"] == 80
     assert {"model.pt", "checkpoint.pt"} <= {f["name"] for f in a.files()}
     assert not (tmp / "colab" / a.id).exists(), "collected files are removed from the runtime"
+    refused("Only failed", lambda: c._request("POST", f"/jobs/{a.id}/resume"))
 
     # Output larger than one poll and one transfer part, with the final line unterminated.
     (tmp / "big.py").write_text("import os\nfor i in range(20000): print('line', i, 'x' * 20)\nopen('big.bin', 'wb').write(os.urandom(40 << 20))\nprint('last', end='')")
@@ -73,6 +75,8 @@ try:
     f = submit(tmp / "bad.py").start()
     refused("training process failed", lambda: f.wait(poll=.5))
     assert "boom" in f.logs()
+    assert f._get("/recovery")["checkpoint"] is None
+    refused("No intact", lambda: c._request("POST", f"/jobs/{f.id}/resume"))
     (tmp / "slow.py").write_text("import time; print('up'); time.sleep(300)")
     s = submit(tmp / "slow.py").start()
     until(lambda: "up" in s.logs())
@@ -80,16 +84,66 @@ try:
     until(lambda: not subprocess.run(["pgrep", "-f", f"{tmp}/colab/{s.id}/src"], capture_output=True).stdout)
 
     # Colab takes the runtime away mid-job; training continues on a new one.
-    (tmp / "long.py").write_text(example.read_text().replace("    ctx.save_checkpoint(model, optimizer, step)\n", "    ctx.save_checkpoint(model, optimizer, step)\n    import time; time.sleep(3)\n"))
+    (tmp / "long.py").write_text(example.read_text().replace("    ctx.save_checkpoint(model, optimizer, step)\n",
+        "    ctx.save_checkpoint(model, optimizer, step)\n    import os, time\n    if 'NOOS_RESUME_DIR' not in os.environ: time.sleep(30)\n"))
+    (tmp / "extra.txt").write_text("original input")
     until(lambda: not any(j.status()["state"] in ("running", "collecting") for j in c.jobs()))
-    d = submit(tmp / "long.py", "--epochs", 50, *small).start()
+    d = submit(tmp / "long.py", "--epochs", 3, *small, files=[tmp / "extra.txt"]).start()
     until(lambda: any(x["name"].startswith("checkpoints/") for x in d.files()))
+    assert d._get("/recovery")["checkpoint"]["step"] == 40
+    refused("Only failed", lambda: c._request("POST", f"/jobs/{d.id}/resume"))
     servers[0].kill()
     subprocess.run(["pkill", "-f", f"{tmp}/colab/{d.id}"])
     google([])
     refused("Colab ended the runtime", lambda: d.wait(poll=.5))
     assert "resume_from" in d.status()["error"]
+    before = d.status()
+    count = len(c.jobs())
+    def resume():
+        return c._request("POST", f"/jobs/{d.id}/resume")
+    assert "no connected runtime" in d._get("/recovery")["blocked"]
+    refused("no connected runtime", resume)
     runtime("second", int(sys.argv[5]))
+    busy = submit(tmp / "slow.py").start()
+    until(lambda: "up" in busy.logs())
+    refused("already running", resume)
+    busy.cancel()
+    until(lambda: not subprocess.run(["pgrep", "-f", f"{tmp}/colab/{busy.id}/src"], capture_output=True).stdout)
+    folder = tmp / "jobs" / d.id
+    saved = next((folder / "work/checkpoints").glob("step-*.pt"))
+    preview = d._get("/recovery")
+    assert preview["blocked"] is None and preview["checkpoint"]["bytes"] == saved.stat().st_size
+    assert preview["runtime_id"] != before["external_ref"]
+    refused("runtime changed", lambda: c._request("POST", f"/jobs/{d.id}/resume?runtime_id={before['external_ref']}"))
+    assert preview["checkpoint"]["saved_at"] and not preview["checkpoint"]["fallback"]
+    # Damage after preview must be detected on POST, even with an unchanged size.
+    original = saved.read_bytes()
+    saved.write_bytes(b"x" * len(original))
+    refused("No intact", resume)
+    saved.write_bytes(original)
+    (saved.parent / ("step-000000000080-" + "0" * 64 + ".pt")).write_bytes(b"corrupt")
+    assert d._get("/recovery")["checkpoint"]["fallback"]
+    assert len(c.jobs()) == count + 1  # Only the intervening busy job.
+
+    def click(_):
+        try: return resume()
+        except NoosError as e:
+            assert "already exists" in str(e), e
+    with ThreadPoolExecutor(2) as pool:
+        child, = [x for x in pool.map(click, range(2)) if x]
+    assert child["spec"] == {**before["spec"], "resume_from": d.id}
+    assert len(c.jobs()) == count + 2
+    assert d._get("/recovery")["resumed_job_id"] == child["id"]
+    for src in (folder / "src").iterdir():
+        assert (tmp / "jobs" / child["id"] / "src" / src.name).read_bytes() == src.read_bytes()
+    continued = next(j for j in c.jobs() if j.id == child["id"])
+    continued.wait(poll=.5)
+    assert continued._get("/events?type=resume")[0]["step"] == 40
+    assert continued.metrics()[0]["step"] > 40 and continued.metrics()[-1]["step"] == 120
+    assert d.status() == before
+    refused("already exists", resume)
+
+    # Explicit SDK submissions can still change the script and arguments.
     e = submit(example, "--epochs", 3, *small, resume_from=d).start()
     e.wait(poll=.5)
     resumed = e._get("/events?type=resume")[0]["step"]

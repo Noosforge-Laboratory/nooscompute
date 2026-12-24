@@ -128,6 +128,15 @@ không tắt được máy thuê, nên hãy tắt ở nhà cung cấp để ng�
 Hãy tạo hoặc đồng bộ runtime ở trang Colab Runtimes trước. Google có thể kết thúc runtime miễn phí bất cứ
 lúc nào, nên checkpoint được sao chép về máy bạn trong lúc huấn luyện.
 
+Trong **Training Jobs**, chọn tác vụ Colab bị lỗi để xem bước huấn luyện, dung lượng và thời điểm
+lưu checkpoint còn nguyên vẹn gần nhất trên máy. Nếu cần, kết nối runtime phù hợp ở **Colab Runtimes**,
+sau đó quay lại, chọn **Resume Training** và xác nhận thiết bị. NoosCompute sẽ tạo tác vụ mới với
+mã nguồn, các file và tham số ban đầu. Nếu bản mới nhất sai mã SHA-256, ứng dụng sẽ thử bản trước đó.
+
+Script cần gọi `ctx.save_checkpoint` và `ctx.load_checkpoint` như trong `examples/train_ddp.py`.
+Các bước sau lần lưu gần nhất trên máy có thể phải chạy lại. Để đổi mã nguồn hoặc cấu hình,
+hãy gửi tác vụ mới qua SDK với `resume_from=old_job`.
+
 ## Những gì đang chạy được
 
 | | Trạng thái |

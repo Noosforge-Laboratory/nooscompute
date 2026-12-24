@@ -4,6 +4,7 @@ import type { Act } from "./App";
 import { Chart } from "./charts";
 import { ago, num, type Point } from "./format";
 import { Button, Card, Empty, Status } from "./ui";
+import { ColabRecovery } from "./ColabRecovery";
 
 const PROVIDER: Record<string, string> = { kaggle: "Kaggle 2× T4", colab: "Colab", local_cpu: "Local CPU test" };
 type Detail = { id: string; metrics: Metric[]; gpus: GpuEvent[]; log: string };
@@ -33,7 +34,11 @@ export function Jobs({ tick, act }: { tick: number; act: Act }) {
   const current = jobs?.find((j) => j.id === selected) ?? jobs?.[0];
 
   useEffect(() => void api<Kaggle>("/providers/kaggle").then(setKaggle, (e: Error) => setKaggle(e.message)), []);
-  useEffect(() => void api<Job[]>("/jobs").then(setJobs, () => {}), [reload]);
+  useEffect(() => {
+    let stale = false;
+    void api<Job[]>("/jobs").then((list) => { if (!stale) setJobs(list); }, () => {});
+    return () => { stale = true; };
+  }, [reload]);
   useEffect(() => {
     const id = current?.id;
     if (!id) return;
@@ -54,17 +59,26 @@ export function Jobs({ tick, act }: { tick: number; act: Act }) {
       : `Kaggle: ${kaggle.user} · GPU quota this week: ${num(kaggle.gpu_hours_used, "", 1)} of ${num(kaggle.gpu_hours_total, " h", 1)} used`}</p>
     <Card title="Jobs">
       {!jobs.length ? <Empty>No jobs yet. Submit one from JupyterLab with compute.submit(…).</Empty> :
-        <div className="overflow-x-auto"><table className="w-full"><thead className="text-left text-ink2"><tr><th>Name</th><th>Runs on</th><th>Layout</th><th>State</th><th>Created</th><th /></tr></thead>
-          <tbody>{jobs.map((j) => <tr key={j.id} className={`border-t border-line ${j.id === current?.id ? "bg-page" : ""}`}>
-            <td className="py-2"><button className="font-medium underline" onClick={() => setSelected(j.id)}>{j.spec.name}</button></td>
+        <div className="overflow-x-auto"><table className="w-full max-lg:block lg:[&_td]:px-2 lg:[&_th]:px-2"><thead className="text-left text-ink2 max-lg:sr-only"><tr><th>Name</th><th>Runs on</th><th>Layout</th><th>State</th><th>Created</th><th /></tr></thead>
+          <tbody className="max-lg:block">{jobs.map((j) => <tr key={j.id} className={`border-t border-line max-lg:grid max-lg:grid-cols-[1fr_auto] max-lg:gap-x-3 max-lg:gap-y-1 max-lg:p-3 ${j.id === current?.id ? "bg-page" : ""}`}>
+            <td className="min-w-0 wrap-anywhere lg:py-2"><button className="text-left font-medium underline" aria-current={j.id === current?.id} onClick={() => setSelected(j.id)}>{j.spec.name}</button>
+              {j.spec.resume_from && <div className="text-xs text-ink2">From <button className="underline" onClick={() => setSelected(j.spec.resume_from ?? undefined)}>{j.spec.resume_from.slice(0, 8)}</button></div>}
+            </td>
             <td>{PROVIDER[j.spec.provider] ?? j.spec.provider}</td>
-            <td>{layout(j.spec)}, {j.spec.mixed_precision === "no" ? "fp32" : j.spec.mixed_precision}</td>
-            <td><Status value={j.state} />{j.error && <div className="text-xs text-ink2">{j.error}</div>}</td><td>{ago(j.created_at)}</td>
-            <td className="space-x-2 text-right whitespace-nowrap">{j.url && <a className="underline" href={j.url} target="_blank" rel="noreferrer">Open on Kaggle</a>}
+            <td className="max-lg:text-right">{layout(j.spec)}, {j.spec.mixed_precision === "no" ? "fp32" : j.spec.mixed_precision}</td>
+            <td className="wrap-anywhere max-lg:col-span-2"><Status value={j.state} />{j.error && <div className="text-xs text-ink2">{j.error}</div>}</td>
+            <td className="whitespace-nowrap max-lg:col-start-2 max-lg:row-start-1 max-lg:text-right max-lg:text-ink2">{ago(j.created_at)}</td>
+            <td className="space-x-2 text-right whitespace-nowrap max-lg:col-span-2 max-lg:empty:hidden">{j.url && <a className="underline" href={j.url} target="_blank" rel="noreferrer">Open on Kaggle</a>}
               {j.state === "created" && <Button onClick={() => act(() => api(`/jobs/${j.id}/start`, "POST"))}>Start</Button>}
               {j.spec.provider !== "kaggle" && j.state === "running" && <Button onClick={() => act(() => api(`/jobs/${j.id}/cancel`, "POST"))}>Cancel</Button>}</td>
           </tr>)}</tbody></table></div>}
     </Card>
+    {current?.spec.provider === "colab" && ["running", "failed"].includes(current.state) &&
+      <ColabRecovery key={current.id + current.state} job={current} act={act} select={setSelected}
+        onStarted={(child) => {
+          setJobs((list) => [child, ...(list ?? []).filter((j) => j.id !== child.id)]);
+          setSelected(child.id);
+        }} />}
     {current && d && <>
       <div className="grid gap-4 lg:grid-cols-3">
         <Chart steps title="Loss" unit="" digits={2} data={line((m) => m.loss)} />
