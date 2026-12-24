@@ -6,6 +6,7 @@ import base64
 import http.cookiejar
 import json
 import os
+import signal
 import struct
 import time
 import urllib.error
@@ -31,6 +32,23 @@ def write_private(path, text):
     path.unlink(missing_ok=True)
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(text)
+
+
+def break_interrupts():
+    """On Windows the controller can only send Ctrl+Break. It must clean up like Ctrl+C."""
+    if os.name == "nt":
+        signal.signal(signal.SIGBREAK, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
+def stop_event():
+    """Set when this program is asked to end."""
+    stop, loop = asyncio.Event(), asyncio.get_running_loop()
+    for s in (signal.SIGINT, signal.SIGTERM):
+        if os.name == "nt":  # Event loops there have no signal handlers.
+            signal.signal(s, lambda *_: loop.call_soon_threadsafe(stop.set))
+        else:
+            loop.add_signal_handler(s, stop.set)
+    return stop
 
 
 class Connection:

@@ -4,11 +4,11 @@ One line of JSON on stdin, then one JSON line per reading on stdout. Stops when 
 import asyncio
 import json
 import os
-import signal
 import sys
+import threading
 import time
 
-from .connection import Connection, Lost
+from .connection import Connection, Lost, break_interrupts, stop_event
 
 
 def show(**line):
@@ -30,11 +30,16 @@ async def measure(c, probe):
 
 async def run(request):
     c = Connection(request["url"], request.get("headers"), request.get("query"), name=request["name"])
-    stop = asyncio.Event()
-    for s in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(s, stop.set)
+    stop, loop = stop_event(), asyncio.get_running_loop()
+
+    def until_stdin_closes():
+        while os.read(0, 1024):
+            pass
+        loop.call_soon_threadsafe(stop.set)
+
     if not request.get("once"):
-        asyncio.get_running_loop().add_reader(0, lambda: os.read(0, 1024) or (asyncio.get_running_loop().remove_reader(0), stop.set()))
+        # A thread, because event loops on Windows cannot watch a pipe.
+        threading.Thread(target=until_stdin_closes, daemon=True).start()
     stopped = asyncio.ensure_future(stop.wait())
     try:
         await c.start()
@@ -64,4 +69,5 @@ async def run(request):
 
 
 if __name__ == "__main__":
+    break_interrupts()
     asyncio.run(run(json.loads(sys.stdin.readline())))

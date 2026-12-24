@@ -83,13 +83,13 @@ async fn fake_registry() -> String {
 
 #[tokio::test]
 async fn session_ollama_chat_and_jupyter() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let python = root.join(".venv-ml/bin/python");
+    let root = noos_controller::platform::canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+    let python = noos_controller::platform::venv(&root.join(".venv-ml"), "python");
     let home = std::env::temp_dir().join(format!("noos-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(home.join("notebooks")).unwrap();
     let (jport, oport) = (free_port(), fake_ollama().await);
     let mut kaggle = tokio::process::Command::new(&python)
-        .args(["-m", "jupyter_server", "--no-browser", &format!("--port={jport}"), "--IdentityProvider.token=topsecret", "--ServerApp.root_dir=/tmp"])
+        .args(["-m", "jupyter_server", "--no-browser", &format!("--port={jport}"), "--IdentityProvider.token=topsecret", &format!("--ServerApp.root_dir={}", std::env::temp_dir().display())])
         .env("NOOS_OLLAMA_PORT", oport.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn().unwrap();
     let http = Client::builder().no_proxy().build().unwrap();
     for _ in 0..120 {
@@ -98,7 +98,7 @@ async fn session_ollama_chat_and_jupyter() {
     }
 
     let port = free_port();
-    let bridge = Bridge::new("python3".into(), "/nonexistent".into());
+    let bridge = Bridge::new(python.clone(), "/nonexistent".into());
     let cluster = Cluster::new(uuid::Uuid::new_v4(), Store::in_memory().await.unwrap(), bridge.clone(), Config::default()).await.unwrap();
     let paths = JobPaths { data: "/nonexistent".into(), package: "/nonexistent".into(), python: "/nonexistent".into(), colab_root: "/nonexistent".into() };
     let jobs = Jobs::new(cluster.clone(), Kaggle(bridge), paths);

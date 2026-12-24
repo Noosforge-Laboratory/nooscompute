@@ -2,7 +2,6 @@
 import http.client
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -12,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 pytest.importorskip("tornado")
+from conftest import NEW_GROUP, interrupt, user_folder
 from test_kaggle_kernel import SRC, Session, free_port
 
 
@@ -77,8 +77,8 @@ def bridge(tmp_path):
     saved.write_text(session.url)
     port = free_port()
     process = subprocess.Popen([sys.executable, "-m", "nooscompute.kaggle_kernel.ollama", "tiny", "--port", str(port), "--allow-cpu"],
-                               env={**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(SRC)}, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                               env={**os.environ, **user_folder(tmp_path), "PYTHONPATH": str(SRC)}, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NEW_GROUP)
     seen = ""
     while "Ctrl+C" not in seen:
         line = process.stdout.readline()
@@ -105,7 +105,11 @@ def test_bridge(bridge):
     assert ask(port, "GET", "/api/nothing")[1].status == 404
     assert ask(port, "GET", "/elsewhere")[1].status == 404
 
-    assert json.load(ask(port, "GET", "/noos/status")[1]) == {"model": "tiny", "busy": False}
+    # The answer above arrives slightly before the session is free again.
+    began = time.monotonic()
+    while (status := json.load(ask(port, "GET", "/noos/status")[1]))["busy"] and time.monotonic() - began < 5:
+        time.sleep(.05)
+    assert status == {"model": "tiny", "busy": False}
 
     # Pieces arrive while the answer is still being written.
     _, r = ask(port, "POST", "/api/chat", {"pieces": 5})
@@ -132,7 +136,7 @@ def test_bridge(bridge):
     assert ask(port, "GET", "/api/version", headers={"Origin": "https://example.com"})[1].status == 403
     assert ask(port, "GET", "/api/version", headers={"Host": "example.com"})[1].status == 403
 
-    process.send_signal(signal.SIGINT)
+    interrupt(process)
     assert process.wait(30) == 0
     assert session.kernels() == []
 

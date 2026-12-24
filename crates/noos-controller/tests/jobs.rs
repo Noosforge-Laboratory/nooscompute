@@ -73,8 +73,8 @@ print("SDK OK")
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sdk_runs_jobs() {
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let python = repo.join(".venv-ml/bin/python");
+    let repo = noos_controller::platform::canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+    let python = noos_controller::platform::venv(&repo.join(".venv-ml"), "python");
     assert!(python.exists(), "run scripts/setup.sh first");
     let tmp = std::env::temp_dir().join(format!("noos-jobs-{}", uuid::Uuid::new_v4()));
     let fake = tmp.join("kaggle");
@@ -84,9 +84,9 @@ async fn sdk_runs_jobs() {
 
     let store = Store::in_memory().await.unwrap();
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_bridge");
-    let cluster = Cluster::new(uuid::Uuid::new_v4(), store, Bridge::new("python3".into(), dir.clone()), Config::default()).await.unwrap();
+    let cluster = Cluster::new(uuid::Uuid::new_v4(), store, Bridge::new(python.clone(), dir.clone()), Config::default()).await.unwrap();
     let paths = JobPaths { data: tmp.join("jobs"), package: repo.join("python/src"), python: python.clone(), colab_root: tmp.join("colab").display().to_string() };
-    let jobs = Jobs::new(cluster.clone(), Kaggle(Bridge::kaggle("python3".into(), dir)), paths);
+    let jobs = Jobs::new(cluster.clone(), Kaggle(Bridge::kaggle(python.clone(), dir)), paths);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let services = Services::new(ServiceConfig { python: "/nonexistent".into(), package: "/nonexistent".into(), home: "/nonexistent".into(), ollama_port: 1, jupyter_port: 1, port, registry: "http://127.0.0.1:1".into() });

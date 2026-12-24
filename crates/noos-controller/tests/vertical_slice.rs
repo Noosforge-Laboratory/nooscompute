@@ -38,12 +38,16 @@ fn write_state(path: &Path, assignments: Value, signed_out: Value) {
     std::fs::write(path, json!({"profiles": old["profiles"], "assignments": assignments, "signed_out": signed_out}).to_string()).unwrap();
 }
 
+fn venv(program: &str) -> PathBuf {
+    noos_controller::platform::venv(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.venv-ml"), program)
+}
+
 #[tokio::test]
 async fn sync_connect_and_telemetry() {
     let jport = free_port();
-    let jupyter = PathBuf::from(std::env::var("HOME").unwrap()).join("jupyter-env/bin/jupyter-server");
+    let jupyter = venv("jupyter-server");
     let mut server = tokio::process::Command::new(jupyter)
-        .args(["--no-browser", &format!("--port={jport}"), "--IdentityProvider.token=secret", "--ServerApp.root_dir=/tmp"])
+        .args(["--no-browser", &format!("--port={jport}"), "--IdentityProvider.token=secret", &format!("--ServerApp.root_dir={}", std::env::temp_dir().display())])
         .stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn().unwrap();
     let http = Client::new();
     for _ in 0..120 {
@@ -61,7 +65,7 @@ async fn sync_connect_and_telemetry() {
     write_state(&state, json!({"alice": [live, dead]}), json!(["bob"]));
 
     let port = free_port();
-    let bridge = Bridge::new("python3".into(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_bridge"));
+    let bridge = Bridge::new(venv("python"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_bridge"));
     let config = Config { poll_every: Duration::from_millis(500), ..Config::default() };
     let store = Store::in_memory().await.unwrap();
     let cluster = Cluster::new(uuid::Uuid::new_v4(), store, bridge.clone(), config).await.unwrap();

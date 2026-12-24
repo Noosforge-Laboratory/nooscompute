@@ -1,5 +1,5 @@
 //! Runs against a real Jupyter server. Set NOOS_TEST_JUPYTER to a `jupyter` executable
-//! (default: ~/jupyter-env/bin/jupyter-server).
+//! (default: the one in .venv-ml).
 use noos_providers::{jupyter::{Jupyter, JupyterError}, probe};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use uuid::Uuid;
@@ -7,12 +7,13 @@ use uuid::Uuid;
 #[tokio::test]
 async fn kernel_round_trip_and_telemetry() {
     let exe = std::env::var("NOOS_TEST_JUPYTER").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(std::env::var("HOME").unwrap()).join("jupyter-env/bin/jupyter-server")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.venv-ml")
+            .join(if cfg!(windows) { "Scripts/jupyter-server.exe" } else { "bin/jupyter-server" })
     });
     assert!(exe.exists(), "this test needs a Jupyter server at {}", exe.display());
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let _server = tokio::process::Command::new(exe)
-        .args(["--no-browser", &format!("--port={port}"), "--IdentityProvider.token=secret", "--ServerApp.root_dir=/tmp"])
+        .args(["--no-browser", &format!("--port={port}"), "--IdentityProvider.token=secret", &format!("--ServerApp.root_dir={}", std::env::temp_dir().display())])
         .stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn().unwrap();
     let base = format!("http://127.0.0.1:{port}");
     let jupyter = Jupyter::new(&base, "secret");

@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import psutil
 from ipykernel.kernelapp import IPKernelApp
 from ipykernel.kernelbase import Kernel
 from jupyter_core.paths import jupyter_data_dir
@@ -282,7 +283,7 @@ class KaggleKernel(Kernel):
         """Kernels of crashed notebooks would keep their GPU memory."""
         for f in KERNELS.iterdir():
             pid, _, target = f.read_text().partition(" ")
-            if target == self.target["id"] and not Path("/proc", pid).exists():
+            if target == self.target["id"] and not psutil.pid_exists(int(pid)):
                 try:
                     await self.remote.rest("DELETE", f"/api/kernels/{f.name}")
                 except (Lost, ConnectionError):
@@ -291,11 +292,12 @@ class KaggleKernel(Kernel):
 
     async def _send_package(self):
         source = Path(__file__).parents[1]
-        with tempfile.NamedTemporaryFile(suffix=".tar.gz") as t:
-            with tarfile.open(t.name, "w:gz") as tar:
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder, "package.tar.gz")
+            with tarfile.open(package, "w:gz") as tar:
                 for f in source.glob("*.py"):
                     tar.add(f, f"nooscompute/{f.name}")
-            await self.remote.upload(Path(t.name))
+            await self.remote.upload(package)
         await self.remote.call("_unpack_package")
 
     async def _drop(self):
@@ -316,7 +318,7 @@ class KaggleKernel(Kernel):
 
     async def _command(self, line):
         """Handles one %kaggle or %lm line. Returns code to run on Kaggle, if any."""
-        words = shlex.split(line)
+        words = _words(line)
         group, action, rest = words[0], (words[1:] or ["help"])[0], words[2:]
         if action == "help":
             self._say(HELP)
@@ -475,6 +477,15 @@ class KaggleKernel(Kernel):
         if self.remote:
             await asyncio.to_thread(self._delete, self.remote)
         return {"status": "ok", "restart": restart}
+
+
+def _words(line):
+    """Like shlex.split, but on Windows a backslash is part of a path."""
+    words = shlex.shlex(line, posix=True)
+    words.whitespace_split, words.commenters = True, ""
+    if os.name == "nt":
+        words.escape = ""
+    return list(words)
 
 
 def _describe(gpus, kaggle=True):

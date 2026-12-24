@@ -37,17 +37,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      # The controller embeds the built dashboard.
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: apps/dashboard
       - uses: astral-sh/setup-uv@v6
-      - name: Python environment the tests start
-        run: |
-          uv venv .venv-ml
-          uv pip install --python .venv-ml/bin/python torch numpy pytest jupyterlab ipykernel transformers \
-            --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
-      # vertical_slice.rs looks for Jupyter in ~/jupyter-env.
-      - run: ln -s "$PWD/.venv-ml" ~/jupyter-env
+      - run: scripts/setup.sh
+      - name: Start and stop
+        run: target/release/noos && target/release/noos status && target/release/noos stop
       - name: SSH server the tests start
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server && sudo mkdir -p /run/sshd
       - run: cargo test --workspace --locked
@@ -69,3 +62,24 @@ jobs:
           uv pip install --python .venv-ml/bin/python torch numpy pytest jupyterlab ipykernel transformers \
             --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
           .venv-ml/bin/python -m pytest -q --durations=5 python/tests
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v6
+      - run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+      - name: Start and stop
+        run: |
+          $ErrorActionPreference = "Stop"; $PSNativeCommandUseErrorActionPreference = $true
+          target\release\noos.exe; target\release\noos.exe status; target\release\noos.exe stop
+      - run: cargo test --workspace --locked
+      - run: .venv-ml/Scripts/python.exe -m pytest -q --durations=5 python/tests
+      - run: ../.venv-bridge/Scripts/python.exe -m pytest -q
+        working-directory: bridge

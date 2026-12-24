@@ -13,12 +13,27 @@ distributed training jobs submitted from JupyterLab.
 
 Screenshots are from a fresh install with nothing connected.
 
-## Set up
+## Install
 
+Works on Linux and Windows. First install Git, [Node.js](https://nodejs.org) 22+,
+[uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs) with a C compiler. The
+**[install and user guide](docs/install.md)** has the commands for each system.
+
+Linux:
+
+    git clone https://github.com/Noosforge-Laboratory/nooscompute && cd nooscompute
     scripts/setup.sh
     noos                                  # starts everything and opens the dashboard
-    .venv-kaggle/bin/kaggle auth login    # once, for two-GPU jobs
-    uv pip install --python ~/jupyter-env/bin/python ./python   # SDK for JupyterLab
+
+Windows (PowerShell):
+
+    git clone https://github.com/Noosforge-Laboratory/nooscompute; cd nooscompute
+    powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+    noos                                  # starts everything and opens the dashboard
+
+For two-GPU jobs sign in to Kaggle once: `.venv-kaggle/bin/kaggle auth login`
+(Windows: `.venv-kaggle\Scripts\kaggle auth login`). To use the SDK in your own Jupyter environment:
+`uv pip install --python PATH_TO_ITS_PYTHON ./python`.
 
 `noos` is the one command: `noos chat` talks to a model in the terminal, `noos status` shows what is
 running, `noos stop` ends it all and frees the GPUs, and `noos help` lists the rest. It runs in the

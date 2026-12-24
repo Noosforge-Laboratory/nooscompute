@@ -3,6 +3,7 @@ mod cluster;
 mod colab_jobs;
 mod jobs;
 mod models;
+pub mod platform;
 mod services;
 mod targets;
 pub use api::router;

@@ -15,10 +15,25 @@ huấn luyện phân tán gửi từ JupyterLab.
 
 ## Cài đặt
 
+Chạy được trên Linux và Windows. Trước tiên cài Git, [Node.js](https://nodejs.org) 22+,
+[uv](https://docs.astral.sh/uv/) và [Rust](https://rustup.rs) kèm trình biên dịch C.
+**[Hướng dẫn cài đặt và sử dụng](docs/install.vi.md)** có sẵn lệnh cho từng hệ điều hành.
+
+Linux:
+
+    git clone https://github.com/Noosforge-Laboratory/nooscompute && cd nooscompute
     scripts/setup.sh
     noos                                  # khởi động mọi thứ và mở dashboard
-    .venv-kaggle/bin/kaggle auth login    # một lần, cho tác vụ hai GPU
-    uv pip install --python ~/jupyter-env/bin/python ./python   # SDK cho JupyterLab
+
+Windows (PowerShell):
+
+    git clone https://github.com/Noosforge-Laboratory/nooscompute; cd nooscompute
+    powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+    noos                                  # khởi động mọi thứ và mở dashboard
+
+Để chạy tác vụ hai GPU, đăng nhập Kaggle một lần: `.venv-kaggle/bin/kaggle auth login`
+(Windows: `.venv-kaggle\Scripts\kaggle auth login`). Để dùng SDK trong môi trường Jupyter riêng:
+`uv pip install --python ĐƯỜNG_DẪN_PYTHON ./python`.
 
 `noos` là lệnh duy nhất cần nhớ: `noos chat` trò chuyện với mô hình trong terminal, `noos status` xem
 những gì đang chạy, `noos stop` dừng tất cả và giải phóng GPU, `noos help` liệt kê các lệnh còn lại.

@@ -3,8 +3,12 @@
 import contextlib
 import io
 import json
+import os
 import sys
 from datetime import timezone
+
+
+LOGIN = "Not signed in to Kaggle. Run: .venv-kaggle/" + ("Scripts" if os.name == "nt" else "bin") + "/kaggle auth login"
 
 
 class BridgeError(Exception):
@@ -22,10 +26,10 @@ def connect():
             api = KaggleApi()
             api.authenticate()
     except SystemExit:
-        raise BridgeError("auth_required", "Not signed in to Kaggle. Run: .venv-kaggle/bin/kaggle auth login") from None
+        raise BridgeError("auth_required", LOGIN) from None
     user = api.config_values.get(api.CONFIG_NAME_USER)
     if not user:
-        raise BridgeError("auth_required", "Not signed in to Kaggle. Run: .venv-kaggle/bin/kaggle auth login")
+        raise BridgeError("auth_required", LOGIN)
     return api, user
 
 

@@ -1,6 +1,6 @@
 //! Every place a notebook can run: the Kaggle session, Colab runtimes, this computer and rented machines.
 //! One is chosen at a time. Links and tokens are handed only to the notebook kernel and never logged.
-use crate::{Cluster, Jobs, Services, api::{ApiError, Reply, conflict, not_found}, services::{invalid, signal}};
+use crate::{Cluster, Jobs, Services, api::{ApiError, Reply, conflict, not_found}, platform, services::invalid};
 use axum::{Json, Router, extract::{Path, Query, State}, http::StatusCode, routing::{delete, get, post}};
 use chrono::{DateTime, TimeDelta, Utc};
 use noos_core::{ProviderKind, RuntimeState, reminders::{KAGGLE_SESSION_HOURS, Usage, reminders}, scheduler::selectable};
@@ -8,7 +8,7 @@ use noos_providers::probe;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::Stdio, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::HashMap, fs, io::Write, path::PathBuf, process::Stdio, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::{Child, Command}};
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ impl Default for Settings {
 /// A Jupyter server that this controller started: here, or on a rented machine through SSH.
 struct Backend { child: Child, url: String }
 
-struct Monitor { target: String, key: String, pid: i32 }
+struct Monitor { target: String, key: String, pid: u32 }
 
 #[derive(Clone)]
 struct Reading { at: DateTime<Utc>, key: String, sample: Value }
@@ -108,8 +108,14 @@ fn problem(message: impl Into<String>) -> ApiError {
 fn write_private(path: &PathBuf, text: &str) -> anyhow::Result<()> {
     let part = path.with_extension("part");
     let _ = fs::remove_file(&part);
-    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?.write_all(text.as_bytes())?;
+    platform::private_file().create_new(true).open(&part)?.write_all(text.as_bytes())?;
     Ok(fs::rename(part, path)?)
+}
+
+/// OpenSSH reads a backslash in an option as an escape.
+fn slashes(path: &std::path::Path) -> String {
+    let path = path.display().to_string();
+    if cfg!(windows) { path.replace('\\', "/") } else { path }
 }
 
 fn free_port() -> std::io::Result<u16> {
@@ -171,10 +177,11 @@ impl Targets {
         write_private(&known, &h.known_hosts)?;
         let mut c = Command::new("ssh");
         c.args(["-p", &h.port.to_string(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
-                "-o", &format!("UserKnownHostsFile=\"{}\"", known.display()), "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
+                "-o", &format!("UserKnownHostsFile=\"{}\"", slashes(&known)), "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=4", "-o", "ExitOnForwardFailure=yes", "-o", "ForwardAgent=no"]);
         if let Some(key) = &h.key { c.args(["-i", key, "-o", "IdentitiesOnly=yes"]); }
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        platform::own_group(&mut c);
         Ok(c)
     }
 
@@ -217,12 +224,12 @@ impl Targets {
         if let Some(b) = backends.get(id) { return Ok(b.url.clone()) }
         let (port, token) = (free_port().map_err(anyhow::Error::from)?, Uuid::new_v4().simple().to_string());
         let mut child = if id == "local" {
-            Command::new(&self.python)
+            platform::own_group(Command::new(&self.python)
                 .args(["-m", "jupyter_server", "--no-browser", "--ServerApp.ip=127.0.0.1", &format!("--ServerApp.port={port}"), "--ServerApp.port_retries=0"])
                 .arg(format!("--ServerApp.root_dir={}", self.services.config.home.display()))
-                .env("JUPYTER_TOKEN", &token).env("HOME", &self.services.config.home)
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).process_group(0)
-                .spawn().map_err(|_| problem("Python for local training is missing. Run scripts/setup.sh."))?
+                .env("JUPYTER_TOKEN", &token).env("PYTHONUTF8", "1").env(platform::HOME, &self.services.config.home)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true))
+                .spawn().map_err(|_| problem(format!("Python for local training is missing. Run {}.", platform::SETUP)))?
         } else {
             let h = self.host(id)?;
             let there = 20_000 + (Uuid::new_v4().as_u128() % 40_000) as u16;
@@ -261,14 +268,14 @@ impl Targets {
 
     pub async fn stop_all(&self) {
         let monitor = { let mut live = self.live.lock().unwrap(); live.stopping = true; live.monitor.take() };
-        if let Some(m) = monitor { signal("-TERM", &m.pid.to_string()).await; }
+        if let Some(m) = monitor { platform::terminate(m.pid).await; }
         let mut backends = self.backends.lock().await;
         for (id, mut b) in backends.drain() {
             self.live.lock().unwrap().keys.remove(&id);
-            // Closing standard input ends the remote server; a local one gets the signal.
+            // Closing standard input ends the remote server; a local one is asked, so that its kernels end too.
             drop(b.child.stdin.take());
-            if id == "local" && let Some(pid) = b.child.id() { signal("-TERM", &pid.to_string()).await; }
-            let _ = tokio::time::timeout(Duration::from_secs(8), b.child.wait()).await;
+            if id == "local" { let _ = self.services.http.post(b.url.replacen("/?", "/api/shutdown?", 1)).timeout(Duration::from_secs(3)).send().await; }
+            if tokio::time::timeout(Duration::from_secs(8), b.child.wait()).await.is_err() && let Some(pid) = b.child.id() { platform::kill_group(pid).await; }
         }
     }
 
@@ -337,7 +344,7 @@ impl Targets {
             }
         };
         if let Some(m) = stop {
-            signal("-TERM", &m.pid.to_string()).await;
+            platform::terminate(m.pid).await;
             return Ok(()); // The next round starts another one if needed.
         }
         let Some(key) = key else { return Ok(()) };
@@ -348,7 +355,7 @@ impl Targets {
         let mut child = self.services.command("monitor").stdin(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(anyhow::Error::from)?;
         let mut stdin = child.stdin.take().expect("piped");
         stdin.write_all(format!("{request}\n").as_bytes()).await.map_err(anyhow::Error::from)?;
-        let pid = child.id().unwrap_or(0) as i32;
+        let pid = child.id().unwrap_or(0);
         self.live.lock().unwrap().monitor = Some(Monitor { target: id.clone(), key: key.clone(), pid });
         let (me, mut lines) = (self.clone(), BufReader::new(child.stdout.take().expect("piped")).lines());
         tokio::spawn(async move {
@@ -385,10 +392,17 @@ impl Targets {
 
     async fn here(&self) -> Value {
         if let Some((at, v)) = &self.live.lock().unwrap().here && at.elapsed() < Duration::from_secs(60) { return v.clone() }
-        let host = output("python3", &["-c", probe::CODE]).await.and_then(|t| probe::parse(&t).ok());
-        let others: Vec<String> = output("lspci", &[]).await.unwrap_or_default().lines()
-            .filter(|l| ["VGA", "3D controller", "Display controller"].iter().any(|k| l.contains(k)) && !l.contains("NVIDIA"))
-            .filter_map(|l| l.split(": ").nth(1).map(|n| n.split(" (rev").next().unwrap_or(n).to_owned())).collect();
+        // On Windows "python3" is often only a link to the Microsoft Store.
+        let python = if cfg!(windows) { self.python.to_string_lossy() } else { "python3".into() };
+        let host = output(&python, &["-c", probe::CODE]).await.and_then(|t| probe::parse(&t).ok());
+        let others: Vec<String> = if cfg!(windows) {
+            output("powershell", &["-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"]).await.unwrap_or_default().lines()
+                .map(|l| l.trim().to_owned()).filter(|l| !l.is_empty() && !l.contains("NVIDIA")).collect()
+        } else {
+            output("lspci", &[]).await.unwrap_or_default().lines()
+                .filter(|l| ["VGA", "3D controller", "Display controller"].iter().any(|k| l.contains(k)) && !l.contains("NVIDIA"))
+                .filter_map(|l| l.split(": ").nth(1).map(|n| n.split(" (rev").next().unwrap_or(n).to_owned())).collect()
+        };
         let v = json!({"host": host, "others": others});
         self.live.lock().unwrap().here = Some((Instant::now(), v.clone()));
         v
@@ -422,7 +436,7 @@ impl Targets {
 
         found.push(json!({"id": "local", "kind": "local", "label": "This computer", "account": null, "state": "ready", "selectable": self.python.exists(),
             "gpus": here["host"]["gpus"].as_array().cloned().unwrap_or_default(), "cpu_cores": here["host"]["cpu_cores"], "other_gpus": here["others"],
-            "note": (!self.python.exists()).then_some("Run scripts/setup.sh to train on this computer.")}));
+            "note": (!self.python.exists()).then(|| format!("Run {} to train on this computer.", platform::SETUP))}));
 
         let hosts = self.settings.lock().unwrap().hosts.clone();
         for h in hosts {
@@ -568,7 +582,7 @@ async fn add_host(State(t): T, Json(b): Json<NewHost>) -> Reply {
     }
     let key = b.key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty())
         .map(|k| k.strip_prefix("~/").map(|r| t.services.config.home.join(r).display().to_string()).unwrap_or(k));
-    if key.as_ref().is_some_and(|k| !k.starts_with('/') || !PathBuf::from(k).is_file()) {
+    if key.as_ref().is_some_and(|k| !PathBuf::from(k).is_absolute() || !PathBuf::from(k).is_file()) {
         return Err(invalid("That key file does not exist on this computer."));
     }
     let (price, budget) = (amount(b.price)?, amount(b.budget)?);
@@ -675,12 +689,12 @@ async fn kernel_save(State(t): T, Path(run): Path<String>) -> Reply {
 async fn jupyters(State(t): T) -> Reply {
     let own: Vec<String> = t.backends.lock().await.values().map(|b| b.url.split("/?").next().unwrap_or_default().to_owned())
         .chain([format!("http://127.0.0.1:{}", t.services.config.jupyter_port)]).collect();
-    let mut dirs = vec![t.services.config.home.join(".local/share/jupyter/runtime")];
+    let mut dirs = vec![t.services.config.home.join(if cfg!(windows) { "AppData/Roaming/jupyter/runtime" } else { ".local/share/jupyter/runtime" })];
     dirs.extend(fs::read_dir(t.services.config.home.join("snap/jupyterlab-desktop")).into_iter().flatten().flatten().map(|d| d.path().join(".local/share/jupyter/runtime")));
     let found = dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
         .filter(|f| { let n = f.file_name(); let n = n.to_string_lossy(); n.starts_with("jpserver-") && n.ends_with(".json") })
         .filter_map(|f| serde_json::from_str::<Value>(&fs::read_to_string(f.path()).ok()?).ok())
-        .filter(|v| v["pid"].as_u64().is_some_and(|p| PathBuf::from(format!("/proc/{p}")).exists()))
+        .filter(|v| v["pid"].as_u64().is_some_and(|p| platform::alive(p)))
         .filter_map(|v| {
             let url = format!("http://127.0.0.1:{}", v["port"].as_u64()?);
             (!own.contains(&url)).then(|| json!({"url": url, "folder": v["root_dir"]}))

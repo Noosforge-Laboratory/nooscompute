@@ -215,7 +215,7 @@ class Context:
         link.replace("checkpoint.pt")
         for old in _candidates(folder)[KEEP_CHECKPOINTS:]:
             old.unlink()
-        emit("checkpoint", step=step, file=str(final))
+        emit("checkpoint", step=step, file=final.as_posix())
 
     def load_checkpoint(self, model, optimizer):
         """Loads the newest intact checkpoint on every rank and returns its step, or 0 if none."""

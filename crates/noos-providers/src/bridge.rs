@@ -80,6 +80,7 @@ impl Bridge {
         Command::new(&self.python)
             .args(["-m", self.module])
             .current_dir(&self.dir)
+            .env("PYTHONUTF8", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -94,8 +94,9 @@ def _read(offset, count):
     with open(_blob, "rb") as f:
         f.seek(offset)
         data = f.read(count)
-        if f.tell() >= os.path.getsize(_blob):
-            os.unlink(_blob)
+        done = f.tell() >= os.path.getsize(_blob)
+    if done:  # After closing it: Windows does not delete open files.
+        os.unlink(_blob)
     return base64.b64encode(data).decode()
 
 
@@ -151,7 +152,11 @@ def train(script, args=(), strategy=None, processes=None, stages=None, precision
     finally:
         # Also on interrupt: no rank may keep holding a GPU.
         try:
-            os.killpg(child.pid, signal.SIGTERM)
+            if os.name == "nt":
+                if child.poll() is None:
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
+            else:
+                os.killpg(child.pid, signal.SIGTERM)
             child.wait(20)
         except ProcessLookupError:
             pass
