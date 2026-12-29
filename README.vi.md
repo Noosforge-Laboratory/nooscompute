@@ -40,13 +40,13 @@
 >
 > Người học thường có GPU ở nhiều nơi: Kaggle, Colab, máy của mình, máy thuê. Mỗi nơi một cách kết nối, một giới hạn riêng, và phiên có thể kết thúc giữa chừng. NoosCompute gom chúng vào một chỗ, và chỉ hiện những gì đã phản hồi thật.
 
-![Trang GPUs của NoosCompute](docs/images/gpus.jpg)
+![Một tác vụ huấn luyện đã xong, kèm loss, tốc độ và thời gian mỗi bước](docs/images/training.jpg)
 
-| Jupyter | System Map |
-|---|---|
-| ![Trang Jupyter](docs/images/jupyter.jpg) | ![Trang System Map](docs/images/system-map.jpg) |
+| GPUs | Jupyter | System Map |
+|---|---|---|
+| ![Trang GPUs](docs/images/gpus.jpg) | ![Trang Jupyter](docs/images/jupyter.jpg) | ![Trang System Map](docs/images/system-map.jpg) |
 
-Ảnh chụp từ bản cài mới, chưa kết nối GPU nào.
+Ảnh chụp từ ứng dụng thật trên laptop không có GPU NVIDIA. Tác vụ trong ảnh chạy bằng CPU; Kaggle và Colab chưa kết nối.
 
 ## Tính năng
 

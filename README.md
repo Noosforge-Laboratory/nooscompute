@@ -40,13 +40,13 @@
 >
 > People who are learning often have GPUs in several places: Kaggle, Colab, their own computer, a rented machine. Each one connects differently, has its own limits, and can end in the middle of your work. NoosCompute puts them in one place, and shows only what has really answered.
 
-![The GPUs page of the NoosCompute dashboard](docs/images/gpus.jpg)
+![A finished training job with its loss, throughput and step time](docs/images/training.jpg)
 
-| Jupyter | System Map |
-|---|---|
-| ![Jupyter page](docs/images/jupyter.jpg) | ![System Map page](docs/images/system-map.jpg) |
+| GPUs | Jupyter | System Map |
+|---|---|---|
+| ![GPUs page](docs/images/gpus.jpg) | ![Jupyter page](docs/images/jupyter.jpg) | ![System Map page](docs/images/system-map.jpg) |
 
-Screenshots are from a fresh install with nothing connected.
+Screenshots are from the real app on a laptop without an NVIDIA GPU. The job above ran on its CPU; Kaggle and Colab were not connected.
 
 ## Features
 
