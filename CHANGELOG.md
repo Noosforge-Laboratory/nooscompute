@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to NoosCompute are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
+
+## [0.1.0] - 2026-12-29
+
+First release.
+
+### Added
+- Dashboard for GPUs on Kaggle, Colab, this computer and rented machines, with live charts and a system map.
+- Python SDK and training jobs: DDP, FSDP and pipeline on two Kaggle GPUs, and one-GPU jobs on Colab.
+- Notebook cells on a Kaggle session, with file sync and a kernel that keeps variables and models when the GPU changes.
+- Ollama and chat with the model on Kaggle's GPUs.
+- Resuming failed Colab jobs from the last intact checkpoint.
+- Install scripts for Linux and Windows.
+
+### Not tested on real hardware yet
+- The hybrid strategy (needs 4 GPUs), notebook cells on a Colab runtime, and rented machines over SSH.
