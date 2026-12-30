@@ -133,6 +133,20 @@ run with `resume_from=old_job`.
 jobs to see one metric of all of them in one chart, with each run's arguments and its last, lowest and
 highest value. In a notebook: `compute.compare([job1, job2], metric="val_accuracy")`.
 
+### Try several settings
+
+```python
+sweep = compute.sweep("train.py", {"lr": [1e-3, 3e-3], "width": [256, 1024]}, metric="val_loss", name="first try")
+sweep.run()                          # one after another; at_once=2 for two at a time
+sweep.results()                      # best first
+sweep.best().download("model.pt")
+```
+
+Your script receives the settings as `--lr 0.001 --width 256`. `runs=10` tries only ten combinations, picked
+at random; `mode="max"` is for metrics that should be high. Other options are those of `compute.submit`. The
+notebook has to stay open, because it starts the next run. To go on after a restart:
+`compute.open_sweep("first try", metric="val_loss").run()`. Each run counts toward your GPU quota.
+
 ### A model too large for one GPU
 
 ```python

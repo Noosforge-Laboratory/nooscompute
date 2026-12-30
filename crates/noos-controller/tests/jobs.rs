@@ -77,6 +77,13 @@ while "up" not in s.logs():
 stage("cancellation")
 assert s.cancel()["state"] == "cancelled"
 
+# A sweep. The runs are only printed, to keep this short.
+stage("sweep")
+(tmp / "try.py").write_text("import json, sys\nfor s in (1, 2): print('NOOS ' + json.dumps({'type': 'metric', 'step': s, 'loss': float(sys.argv[2]) / s}))")
+w = c.sweep(tmp / "try.py", {"lr": [.4, .2]}, provider="local_cpu", data_parallel=1, name="small")
+assert [round(r["best"], 3) for r in c.open_sweep("small").run(poll=.5)] == [.1, .2]
+assert w.best().status()["spec"]["args"] == ["--lr", "0.2"]
+
 # Kaggle lifecycle.
 stage("Kaggle")
 k = c.submit(repo / "examples/train_ddp.py", mixed_precision="fp16", datasets=["o/d"], timeout_minutes=5).start()
