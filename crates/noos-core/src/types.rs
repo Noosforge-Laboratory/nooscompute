@@ -56,6 +56,9 @@ pub struct JobSpec {
     pub internet: bool,
     pub timeout_minutes: Option<u32>,
     pub resume_from: Option<Uuid>,
+    /// Rented machine to use, by its name or its id on the GPUs page.
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 /// Newest first: the step number is zero-padded in the name.

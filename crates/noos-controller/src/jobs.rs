@@ -1,18 +1,18 @@
 //! Job lifecycle: validate, place, run, follow the log, collect files.
-use crate::{Cluster, platform};
+use crate::{Cluster, Targets, platform};
 use anyhow::Context;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use noos_core::{scheduler::{self, Worker}, *};
 use noos_providers::{bridge::BridgeError, kaggle::{self, Kaggle}};
 use noos_store::Store;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, path::{Component, Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, path::{Component, Path, PathBuf}, process::Stdio, sync::{Arc, Mutex, OnceLock, Weak}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, sync::{mpsc}};
 use uuid::Uuid;
 
 /// Kaggle stores the job as kernel source, which is meant for code, not data.
 const KAGGLE_SOURCE_LIMIT: usize = 900_000;
-const LOCAL_PROCESSES: u32 = 4;
+pub(crate) const LOCAL_PROCESSES: u32 = 4;
 
 pub enum JobError {
     Invalid(String),
@@ -48,6 +48,8 @@ pub struct Jobs {
     local: Mutex<HashMap<Uuid, u32>>,
     /// Keep runtime selection and claiming together, including starts from the SDK.
     pub(crate) colab_start: tokio::sync::Mutex<()>,
+    /// Knows the rented machines. Weak, because it holds these jobs.
+    pub(crate) machines: OnceLock<Weak<Targets>>,
 }
 
 /// Splits a log line into user output and a launcher event. Progress bars leave their line
@@ -81,18 +83,20 @@ fn validate(spec: &JobSpec, files: &BTreeMap<String, String>) -> Result<(), JobE
         return invalid(format!("Invalid file name: {bad}"));
     }
     match (spec.provider, spec.mixed_precision.as_str()) {
-        (_, "no") | (ProviderKind::Colab, "fp16" | "bf16") | (ProviderKind::Kaggle, "fp16") | (ProviderKind::LocalCpu, "bf16") => {}
+        (_, "no") | (ProviderKind::Colab | ProviderKind::Ssh, "fp16" | "bf16") | (ProviderKind::Kaggle, "fp16") | (ProviderKind::LocalCpu, "bf16") => {}
         (ProviderKind::Kaggle, "bf16") => return invalid("T4 GPUs have no native bf16 support. Use fp16."),
         (ProviderKind::LocalCpu, "fp16") => return invalid("fp16 training needs a GPU."),
         (_, p) => return invalid(format!("mixed_precision {p:?} is not supported here.")),
+    }
+    if spec.machine.is_some() && spec.provider != ProviderKind::Ssh {
+        return invalid("machine=... is only for provider=\"ssh\".");
     }
     let gpus = match spec.provider {
         ProviderKind::Kaggle => kaggle::GPUS,
         ProviderKind::LocalCpu => LOCAL_PROCESSES,
         ProviderKind::Colab if spec.ranks() > 1 => return invalid(
             "Colab jobs use one GPU: Google gives one per runtime, and free Colab prohibits distributed workers. Use strategy=\"ddp\" with data_parallel=1, or use provider=\"kaggle\" for two GPUs."),
-        ProviderKind::Colab => return Ok(()), // Placed on an actual runtime when the job starts.
-        p => return invalid(format!("Jobs on {} are not implemented yet.", p.as_str())),
+        ProviderKind::Colab | ProviderKind::Ssh => return Ok(()), // Placed on an actual runtime or machine when the job starts.
     };
     let worker = Worker { runtime_id: Uuid::nil(), account_id: Uuid::nil(), provider: spec.provider, is_compute_account: true, gpus };
     scheduler::validate(&[worker], spec.ranks()).map_err(|e| JobError::Invalid(e.to_string()))
@@ -100,7 +104,7 @@ fn validate(spec: &JobSpec, files: &BTreeMap<String, String>) -> Result<(), JobE
 
 impl Jobs {
     pub fn new(cluster: Arc<Cluster>, kaggle: Kaggle, paths: JobPaths) -> Arc<Self> {
-        Arc::new(Self { store: cluster.store.clone(), kaggle, paths, cluster, local: Mutex::default(), colab_start: Default::default() })
+        Arc::new(Self { store: cluster.store.clone(), kaggle, paths, cluster, local: Mutex::default(), colab_start: Default::default(), machines: OnceLock::new() })
     }
 
     pub(crate) fn dir(&self, id: Uuid) -> PathBuf {
@@ -160,16 +164,24 @@ impl Jobs {
                 return Err(JobError::Conflict("This job was already started.".into()));
             }
             let runtime = self.place_on_colab(&job.spec).await?;
-            return self.launch(job, Some(runtime), None).await;
+            return self.launch(job, Some(runtime.id.to_string()), None).await;
+        }
+        if job.spec.provider == ProviderKind::Ssh {
+            let _guard = self.colab_start.lock().await;
+            if self.get(id).await?.state != JobState::Created {
+                return Err(JobError::Conflict("This job was already started.".into()));
+            }
+            let machine = self.place_on_machine(&job.spec).await?;
+            return self.launch(job, Some(machine), None).await;
         }
         self.launch(job, None, None).await
     }
 
-    pub(crate) async fn launch(self: &Arc<Self>, mut job: Job, runtime: Option<Runtime>, checkpoint: Option<PathBuf>) -> Result<(), JobError> {
+    pub(crate) async fn launch(self: &Arc<Self>, mut job: Job, place: Option<String>, checkpoint: Option<PathBuf>) -> Result<(), JobError> {
         let id = job.id;
-        if let Some(runtime) = runtime {
-            self.store.set_job_ref(id, &runtime.id.to_string(), "").await?;
-            job.external_ref = Some(runtime.id.to_string());
+        if let Some(place) = place {
+            self.store.set_job_ref(id, &place, "").await?;
+            job.external_ref = Some(place);
         }
         if !self.store.claim_job(id).await? {
             return Err(JobError::Conflict("This job was already started.".into()));
@@ -179,7 +191,7 @@ impl Jobs {
         tokio::spawn(async move {
             let result = match job.spec.provider {
                 ProviderKind::Kaggle => jobs.run_kaggle(&job).await,
-                ProviderKind::Colab => jobs.run_colab(&job, checkpoint).await,
+                ProviderKind::Colab | ProviderKind::Ssh => jobs.run_remote(&job, checkpoint).await,
                 _ => jobs.run_local(&job).await,
             };
             if let Err(e) = result {
@@ -190,7 +202,7 @@ impl Jobs {
         Ok(())
     }
 
-    /// Kaggle jobs run without us, so they are followed again. Local ones died with the controller.
+    /// Jobs on other machines run without us, so they are followed again. Local ones died with the controller.
     pub async fn resume_after_restart(self: &Arc<Self>) -> anyhow::Result<()> {
         for job in self.store.jobs().await? {
             if job.state.is_terminal() || job.state == JobState::Created {
@@ -202,9 +214,9 @@ impl Jobs {
                     tokio::spawn(async move { jobs.watch_kaggle(job.id, &reference).await });
                 }
                 // While submitting, the code may never have reached the runtime.
-                Some(_) if job.spec.provider == ProviderKind::Colab && job.state != JobState::Submitting => {
+                Some(_) if matches!(job.spec.provider, ProviderKind::Colab | ProviderKind::Ssh) && job.state != JobState::Submitting => {
                     let jobs = self.clone();
-                    tokio::spawn(async move { jobs.watch_colab(&job).await });
+                    tokio::spawn(async move { jobs.watch_remote(&job).await });
                 }
                 _ => self.set(job.id, JobState::Failed, Some("The controller stopped while this job was running.")).await,
             }

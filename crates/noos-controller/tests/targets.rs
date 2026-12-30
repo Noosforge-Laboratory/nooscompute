@@ -1,5 +1,7 @@
 //! Choosing where notebooks run. SSH uses a real sshd on this computer; Colab runtimes are rows in the store.
 use noos_controller::{Cluster, Config, JobPaths, Jobs, ServiceConfig, Services, Targets, router};
+#[cfg(unix)]
+use base64::{Engine, prelude::BASE64_STANDARD};
 use noos_core::{ProviderKind, RuntimeState};
 use noos_providers::{bridge::Bridge, kaggle::Kaggle};
 use noos_store::Store;
@@ -24,7 +26,7 @@ impl World {
         let (port, python) = (free_port(), noos_controller::platform::venv(&root.join(".venv-ml"), "python"));
         let (store, bridge) = (Store::in_memory().await.unwrap(), Bridge::new(python.clone(), "/nonexistent".into()));
         let cluster = Cluster::new(Uuid::new_v4(), store.clone(), bridge.clone(), Config::default()).await.unwrap();
-        let paths = JobPaths { data: "/nonexistent".into(), package: "/nonexistent".into(), python: "/nonexistent".into(), colab_root: "/nonexistent".into() };
+        let paths = JobPaths { data: home.join("jobs"), package: root.join("python/src"), python: "/nonexistent".into(), colab_root: "/nonexistent".into() };
         let jobs = Jobs::new(cluster.clone(), Kaggle(bridge), paths);
         let services = Services::new(ServiceConfig {
             python: python.clone(), package: root.join("python/src"), home: home.clone(), ollama_port: 1, jupyter_port: 1, port, registry: "http://127.0.0.1:1".into() });
@@ -131,6 +133,102 @@ async fn sshd(dir: &Path, port: u16, home: &Path) -> Sshd {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Sshd { _child: child, port, dir: dir.into() }
+}
+
+/// A machine at 127.0.0.1 that is already added, but not yet trusted.
+#[cfg(unix)]
+async fn rented(w: &World) -> (Sshd, String) {
+    let dir = w.home.join("sshd");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    keygen(&dir.join("host"));
+    keygen(&dir.join("client"));
+    let server = sshd(&dir, free_port(), &w.home).await;
+    let (status, v) = w.post("/targets/ssh", json!({"label": "Rented", "host": "127.0.0.1", "user": std::env::var("USER").unwrap(), "port": server.port, "key": dir.join("client")})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let id = v["targets"].as_array().unwrap().iter().find(|t| t["kind"] == "ssh").unwrap()["id"].as_str().unwrap().to_owned();
+    (server, id)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn training_on_a_rented_machine() {
+    if !Path::new("/usr/sbin/sshd").exists() { eprintln!("skipped: no sshd"); return }
+    let w = World::new().await;
+    let submit = async |script: &str, extra: Value| {
+        let mut body = json!({"name": "t", "provider": "ssh", "strategy": "ddp", "data_parallel": 1, "pipeline_parallel": 1, "mixed_precision": "no", "script": "s.py",
+            "files": {"s.py": BASE64_STANDARD.encode(script)}});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let (status, v) = w.post("/jobs", body).await;
+        assert!(status.is_success(), "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    };
+    let start = async |id: &str| w.post(&format!("/jobs/{id}/start"), json!({})).await;
+    let refused = async |text: &str, id: &str| {
+        let (status, v) = start(id).await;
+        assert!(status == StatusCode::CONFLICT && v.to_string().contains(text), "expected {text:?}: {v}");
+    };
+    let job = async |id: &str| w.call(Method::GET, &format!("/jobs/{id}"), Value::Null).await.1;
+    let until = async |id: &str, state: &str| {
+        for _ in 0..360 {
+            let j = job(id).await;
+            if j["state"] == state { return j }
+            assert!(!["succeeded", "failed", "cancelled"].contains(&j["state"].as_str().unwrap()), "wanted {state}: {j}");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("never {state}: {}", job(id).await)
+    };
+    let example = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/train_ddp.py")).unwrap();
+    let args = |epochs: &str| json!(["--epochs", epochs, "--samples", "2000", "--width", "32", "--batch-size", "50"]);
+
+    let first = submit(&example, json!({"args": args("2"), "data_parallel": 2})).await;
+    refused("Add a rented machine", &first).await;
+    let (server, id) = rented(&w).await;
+    refused("confirm its fingerprint", &first).await;
+    w.post(&format!("/targets/{id}/trust"), json!({})).await;
+    refused("fp16", &submit("", json!({"mixed_precision": "fp16"})).await).await;
+    refused("Known: Rented", &submit("", json!({"machine": "Other"})).await).await;
+    refused("ranks requested", &submit("", json!({"data_parallel": 5})).await).await;
+
+    // Training, the files, and nothing left behind.
+    let (status, v) = start(&first).await;
+    assert!(status.is_success(), "{v}");
+    until(&first, "succeeded").await;
+    let (_, files) = w.call(Method::GET, &format!("/jobs/{first}/files"), Value::Null).await;
+    assert!(files.to_string().contains("model.pt") && files.to_string().contains("checkpoints/step-"), "{files}");
+    let (_, metrics) = w.call(Method::GET, &format!("/jobs/{first}/events?type=metric"), Value::Null).await;
+    assert_eq!(metrics.as_array().unwrap().last().unwrap()["step"], 40);
+    let there = |id: &str| w.home.join(".nooscompute/jobs").join(id);
+    assert!(!there(&first).exists());
+
+    // The connection goes away while a continued job runs. The job does not notice, and is followed again.
+    let slow = example.replace("ctx.save_model(model)", "import time; time.sleep(12)\nctx.save_model(model)");
+    let second = submit(&slow, json!({"args": args("3"), "data_parallel": 2, "resume_from": first, "machine": "Rented"})).await;
+    assert!(start(&second).await.0.is_success());
+    until(&second, "running").await;
+    assert_eq!(w.call(Method::DELETE, &format!("/targets/{id}"), Value::Null).await.0, StatusCode::CONFLICT);
+    refused("already running", &submit("", json!({})).await).await;
+    let (port, dir) = (server.port, server.dir.clone());
+    drop(server);
+    for i in 0.. {
+        if job(&second).await["error"].as_str().is_some_and(|e| e.contains("Cannot reach the machine")) { break }
+        assert!(i < 120, "the lost connection was not noticed: {}", job(&second).await);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let _server = sshd(&dir, port, &w.home).await;
+    until(&second, "succeeded").await;
+    let (_, resumed) = w.call(Method::GET, &format!("/jobs/{second}/events?type=resume"), Value::Null).await;
+    assert_eq!(resumed[0]["step"], 40, "{resumed}");
+
+    // Cancelling ends the processes there.
+    let third = submit("import time; print('up', flush=True); time.sleep(300)", json!({})).await;
+    assert!(start(&third).await.0.is_success());
+    let log = async || w.call(Method::GET, &format!("/jobs/{third}/logs?tail=20"), Value::Null).await.1.to_string();
+    for i in 0.. { if log().await.contains("up") { break } assert!(i < 120); tokio::time::sleep(Duration::from_millis(250)).await; }
+    w.post(&format!("/jobs/{third}/cancel"), json!({})).await;
+    for i in 0.. { if !there(&third).exists() { break } assert!(i < 160, "still there"); tokio::time::sleep(Duration::from_millis(250)).await; }
+    assert_eq!(job(&third).await["state"], "cancelled");
+    fs::remove_dir_all(&w.home).unwrap();
 }
 
 #[cfg(unix)]

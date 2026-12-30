@@ -25,7 +25,7 @@ export type SyncEvent = { type: "sync"; account_id: string; runtime_id: string |
 
 export type Job = {
   id: string; state: string; error: string | null; url: string | null; created_at: string; started_at: string | null; finished_at: string | null;
-  spec: { name: string; provider: string; strategy: string; data_parallel: number; pipeline_parallel: number; mixed_precision: string; script: string; resume_from: string | null };
+  spec: { name: string; provider: string; strategy: string; data_parallel: number; pipeline_parallel: number; mixed_precision: string; script: string; resume_from: string | null; machine?: string | null };
 };
 export type Recovery = {
   checkpoint: { step: number; bytes: number; saved_at: string; fallback: boolean } | null;
