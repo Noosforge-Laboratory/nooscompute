@@ -222,6 +222,8 @@ impl Targets {
         self.key(id).await.ok_or_else(|| conflict("Confirm this machine's fingerprint first."))?;
         let mut backends = self.backends.lock().await;
         if let Some(b) = backends.get(id) { return Ok(b.url.clone()) }
+        // `stop_all` may have emptied the list while this waited; nothing would stop a server started now.
+        if self.live.lock().unwrap().stopping { return Err(conflict("NoosCompute is stopping.")) }
         let (port, token) = (free_port().map_err(anyhow::Error::from)?, Uuid::new_v4().simple().to_string());
         let mut child = if id == "local" {
             platform::own_group(Command::new(&self.python)
@@ -232,10 +234,13 @@ impl Targets {
                 .spawn().map_err(|_| problem(format!("Python for local training is missing. Run {}.", platform::SETUP)))?
         } else {
             let h = self.host(id)?;
-            let there = 20_000 + (Uuid::new_v4().as_u128() % 40_000) as u16;
-            // The server stops when the SSH connection, and with it standard input, ends.
-            let script = format!("read -r T; {PYTHON}; export JUPYTER_TOKEN=\"$T\"; \"$P\" -m jupyter_server --no-browser --ServerApp.ip=127.0.0.1 \
-                --ServerApp.port={there} --ServerApp.port_retries=0 --ServerApp.allow_root=True --ServerApp.root_dir=\"$HOME\" >/dev/null 2>&1 & S=$!; cat >/dev/null; kill $S");
+            // Below the ports that Linux gives to outgoing connections, so it is hardly ever taken.
+            let there = 20_000 + (Uuid::new_v4().as_u128() % 12_000) as u16;
+            // The server stops when the SSH connection, and with it standard input, ends; by force if it does not
+            // listen. When the server ends by itself, so does the connection.
+            let script = format!("read -r T; {PYTHON}; exec 3<&0; export JUPYTER_TOKEN=\"$T\"; \"$P\" -m jupyter_server --no-browser --ServerApp.ip=127.0.0.1 \
+                --ServerApp.port={there} --ServerApp.port_retries=0 --ServerApp.allow_root=True --ServerApp.root_dir=\"$HOME\" >/dev/null 2>&1 3<&- & S=$!; \
+                {{ cat <&3; kill $S; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; kill -0 $S || exit; done; kill -9 $S; }} >/dev/null 2>&1 & exec 3<&-; wait $S");
             let mut child = self.ssh(&h)?.args(["-L", &format!("127.0.0.1:{port}:127.0.0.1:{there}"), "--"]).arg(format!("{}@{}", h.user, h.host))
                 .arg(format!("sh -c '{script}'")).stdout(Stdio::null()).spawn().map_err(|_| problem("The ssh program could not be started."))?;
             child.stdin.as_mut().expect("piped").write_all(format!("{token}\n").as_bytes()).await.map_err(anyhow::Error::from)?;

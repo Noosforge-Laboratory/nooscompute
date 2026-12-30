@@ -7,6 +7,9 @@ All notable changes to NoosCompute are documented here. The format follows [Keep
 ### Fixed
 - Windows: when one training process of a local job failed, PyTorch's Ctrl+C also reached other programs in the same console window and could stop them. The training processes now have a hidden console of their own.
 - Windows: training speed was missing when a step took less than about 15 ms.
+- A notebook could fail to connect with "answered HTTP 500" when another kernel was starting in the same session.
+- Rented machines: connecting waited a minute when the chosen port was taken there. Such ports are now avoided, and the end of the server is noticed at once.
+- Rented machines: a Jupyter server that does not react to being stopped is now ended by force after 10 seconds.
 
 ## [0.1.0] - 2026-12-29
 
