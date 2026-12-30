@@ -66,9 +66,12 @@ def main():
     local = ["--local_addr=127.0.0.1"] if os.name == "nt" else []
     if os.name == "nt":  # torchrun's own list has signals that Windows does not have.
         env.setdefault("TORCHELASTIC_SIGNALS_TO_HANDLE", "SIGTERM,SIGINT")
+    # When a rank fails on Windows, PyTorch sends Ctrl+C to the others, and that reaches every program on the same console,
+    # the caller of this one included. So the ranks get a hidden console, which needs the output handles passed on.
+    own = {"creationflags": subprocess.CREATE_NO_WINDOW, "stdout": sys.stdout, "stderr": sys.stderr} if os.name == "nt" else {}
     child = subprocess.Popen(
         [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.nproc}",
-         "--max_restarts=0", *local, a.script, *a.args], env=env)
+         "--max_restarts=0", *local, a.script, *a.args], env=env, **own)
     signal.signal(signal.SIGTERM, lambda *_: child.terminate())
 
     done = threading.Event()
@@ -81,7 +84,12 @@ def main():
     if a.device == "cuda":
         threading.Thread(target=sample, daemon=True).start()
     # torchrun stops every rank as soon as one fails.
-    code = child.wait()
+    try:
+        code = child.wait()
+    except KeyboardInterrupt:
+        if os.name == "nt":  # Ctrl+C here does not reach the hidden console.
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
+        raise
     done.set()
     emit("exit", code=code, reason=None if code == 0 else "a training process failed; all ranks were stopped")
     return 0 if code == 0 else 1

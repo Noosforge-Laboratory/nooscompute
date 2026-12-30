@@ -161,7 +161,7 @@ class Context:
         values = torch.tensor([float(loss.detach() if torch.is_tensor(loss) else loss), float(samples or 0) if self.stage == 0 else 0.0],
                               device=self.device, dtype=torch.float32)
         dist.all_reduce(values)
-        now, last = time.monotonic(), self._last
+        now, last = time.perf_counter(), self._last  # monotonic() moves in steps of 15 ms on Windows
         self._last = (now, step)
         if not self.is_main:
             return
