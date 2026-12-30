@@ -76,11 +76,12 @@ class Compute:
         return [Job(self, j["id"]) for j in self._request("GET", "/jobs")]
 
     def submit(self, script, strategy="ddp", data_parallel=None, pipeline_parallel=None, mixed_precision="no",
-               provider="kaggle", files=(), args=(), datasets=(), resume_from=None, timeout_minutes=None, internet=False, name=None):
+               provider="kaggle", files=(), args=(), datasets=(), resume_from=None, timeout_minutes=None, internet=False, name=None,
+               machine=None):
         """Register a job; call start() on the result to run it.
 
         provider: "kaggle" (two T4 GPUs), "colab" (one GPU, on a connected runtime of the
-            compute account), "local_cpu" (for testing) or "selected" (what is chosen on the GPUs page).
+            compute account), "ssh" (a rented machine from the GPUs page), "local_cpu" (for testing) or "selected" (what is chosen on the GPUs page).
         strategy: "ddp" copies the model to each GPU; "fsdp" splits every layer across them;
             "pipeline" gives each GPU some of the layers; "hybrid" trains several pipelines on
             different data and needs at least four GPUs.
@@ -89,15 +90,18 @@ class Compute:
         files: extra local files the script needs, placed next to it.
         datasets: Kaggle datasets ("owner/name"), mounted under /kaggle/input.
         internet: let the Kaggle run reach the Internet, e.g. to download pretrained weights.
+        machine: which rented machine (its name on the GPUs page), if there are several.
         resume_from: an earlier Job (or its id) whose latest valid checkpoint to continue from.
         """
         if provider == "selected":
-            active = self._request("GET", "/targets")["active"].split(":")[0]
-            if active == "ssh":
-                raise ValueError("Jobs do not run on rented machines yet. Train there from a notebook with: %noos run script.py")
-            provider = {"local": "local_cpu"}.get(active, active)
+            active = self._request("GET", "/targets")["active"]
+            kind = active.split(":")[0]
+            provider = {"local": "local_cpu"}.get(kind, kind)
+            if kind == "ssh":
+                machine = active
         if data_parallel is None:
-            data_parallel = 1 if provider == "colab" or strategy == "pipeline" else 2
+            one = provider == "colab" or strategy == "pipeline" or (provider == "ssh" and strategy != "hybrid")
+            data_parallel = 1 if one else 2
         if pipeline_parallel is None:
             pipeline_parallel = 2 if strategy in ("pipeline", "hybrid") else 1
         paths = [Path(script), *map(Path, files)]
@@ -109,7 +113,7 @@ class Compute:
             "data_parallel": data_parallel, "pipeline_parallel": pipeline_parallel,
             "mixed_precision": mixed_precision, "script": names[0], "args": [str(a) for a in args],
             "files": {p.name: base64.b64encode(p.read_bytes()).decode() for p in paths},
-            "datasets": list(datasets), "internet": internet, "timeout_minutes": timeout_minutes,
+            "datasets": list(datasets), "internet": internet, "timeout_minutes": timeout_minutes, "machine": machine,
             "resume_from": resume_from.id if isinstance(resume_from, Job) else resume_from,
         })
         return Job(self, job["id"])

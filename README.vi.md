@@ -202,6 +202,16 @@ tiếp từ sau cell cuối cùng đã xong.
 sẽ hiện fingerprint để bạn xác nhận; nếu sau này fingerprint đổi, NoosCompute từ chối kết nối. NoosCompute
 không tắt được máy thuê, nên hãy tắt ở nhà cung cấp để ngừng tính tiền.
 
+```python
+compute.submit("train.py", provider="ssh", machine="My 2x A100", data_parallel=2, mixed_precision="bf16")
+```
+
+Tác vụ huấn luyện dùng được mọi chiến lược, nhiều GPU như máy có, và mỗi lúc một tác vụ trên một máy. Máy thuê
+phải chạy Linux và có sẵn PyTorch; không cần Jupyter. Tác vụ vẫn chạy khi máy bạn ngủ hoặc mất mạng, sau đó
+NoosCompute theo dõi tiếp. Checkpoint được chép về đây nhiều nhất năm phút một lần, và mọi file được chép về khi
+xong, lúc đó bản trên máy thuê (`~/.nooscompute/jobs`) được xoá. Nếu máy thuê dừng trước, hãy chạy tiếp ở nơi khác
+bằng `resume_from=old_job`. Chỉ có một máy thì không cần ghi `machine`.
+
 ### Ollama trên máy bạn, mô hình trên GPU của Kaggle
 
 ```sh
@@ -240,7 +250,7 @@ hãy gửi tác vụ mới qua SDK với `resume_from=old_job`.
 | Cell notebook trên runtime Colab | đã có; mới thử với máy chủ giả lập |
 | Cell notebook trên máy thuê qua SSH | đã có; mới thử với máy chủ SSH trên máy này |
 | Mọi chiến lược bằng tiến trình CPU | đã có, để kiểm thử |
-| Tác vụ huấn luyện (`compute.submit`) trên máy SSH | chưa có; sẽ báo lỗi |
+| Tác vụ huấn luyện (`compute.submit`) trên máy thuê qua SSH | đã có; mới thử bằng CPU, với máy chủ SSH trên máy này |
 
 ### Quy tắc của bộ điều phối
 

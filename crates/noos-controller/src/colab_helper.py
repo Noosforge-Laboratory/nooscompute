@@ -1,6 +1,6 @@
 def _noos_helper(req):
     import base64, hashlib, json, os, pathlib, shutil, signal
-    root = pathlib.Path(req["root"])
+    root = pathlib.Path(req["root"]).expanduser()
     op = req["op"]
     out = {}
 
@@ -42,12 +42,16 @@ def _noos_helper(req):
         with open(root / req["name"], "rb") as f:
             f.seek(req["offset"])
             (root / "part").write_bytes(f.read(req["bytes"]))
+    elif op == "read":
+        with open(root / req["name"], "rb") as f:
+            f.seek(req["offset"])
+            out = base64.b64encode(f.read(req["bytes"])).decode()
     elif op == "mkdir":
         (root / "resume").mkdir(parents=True, exist_ok=True)
     elif op == "append":
         with open(root / req["name"], "r+b" if req["offset"] else "wb") as f:
             f.seek(req["offset"])  # Absolute, so a repeated part is harmless.
-            f.write((root / "part").read_bytes())
+            f.write(base64.b64decode(req["data"]) if "data" in req else (root / "part").read_bytes())
     elif op == "clean":
         shutil.rmtree(root)
     print("NOOS_RESULT " + json.dumps(out))

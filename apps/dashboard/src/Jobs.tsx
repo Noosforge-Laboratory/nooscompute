@@ -6,7 +6,7 @@ import { ago, num, type Point } from "./format";
 import { Button, Card, Empty, Status } from "./ui";
 import { ColabRecovery } from "./ColabRecovery";
 
-const PROVIDER: Record<string, string> = { kaggle: "Kaggle 2× T4", colab: "Colab", local_cpu: "Local CPU test" };
+const PROVIDER: Record<string, string> = { kaggle: "Kaggle 2× T4", colab: "Colab", ssh: "Rented machine", local_cpu: "Local CPU test" };
 type Detail = { id: string; metrics: Metric[]; gpus: GpuEvent[]; log: string };
 
 /** tick changes on every job event; reloading at most once a second keeps fast jobs cheap. */
@@ -64,7 +64,7 @@ export function Jobs({ tick, act }: { tick: number; act: Act }) {
             <td className="min-w-0 wrap-anywhere lg:py-2"><button className="text-left font-medium underline" aria-current={j.id === current?.id} onClick={() => setSelected(j.id)}>{j.spec.name}</button>
               {j.spec.resume_from && <div className="text-xs text-ink2">From <button className="underline" onClick={() => setSelected(j.spec.resume_from ?? undefined)}>{j.spec.resume_from.slice(0, 8)}</button></div>}
             </td>
-            <td>{PROVIDER[j.spec.provider] ?? j.spec.provider}</td>
+            <td className="wrap-anywhere">{PROVIDER[j.spec.provider] ?? j.spec.provider}{j.spec.machine && !j.spec.machine.startsWith("ssh:") && `: ${j.spec.machine}`}</td>
             <td className="max-lg:text-right">{layout(j.spec)}, {j.spec.mixed_precision === "no" ? "fp32" : j.spec.mixed_precision}</td>
             <td className="wrap-anywhere max-lg:col-span-2"><Status value={j.state} />{j.error && <div className="text-xs text-ink2">{j.error}</div>}</td>
             <td className="whitespace-nowrap max-lg:col-start-2 max-lg:row-start-1 max-lg:text-right max-lg:text-ink2">{ago(j.created_at)}</td>

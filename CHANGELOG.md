@@ -4,6 +4,9 @@ All notable changes to NoosCompute are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+- Training jobs on a rented machine over SSH: `compute.submit(..., provider="ssh")`. They keep running when this computer is off or offline.
+
 ### Fixed
 - Windows: when one training process of a local job failed, PyTorch's Ctrl+C also reached other programs in the same console window and could stop them. The training processes now have a hidden console of their own.
 - Windows: training speed was missing when a step took less than about 15 ms.

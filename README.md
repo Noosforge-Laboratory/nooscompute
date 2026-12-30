@@ -218,7 +218,7 @@ Colab does not announce when it ends a runtime, so there you only hear about it 
 Cost is shown only where it is known: Kaggle's quota hours, Colab's paid units, and for rented
 machines your price times the machine's uptime, which is an estimate.
 
-`compute.submit(..., provider="selected")` sends a job to the chosen Kaggle, Colab or local target.
+`compute.submit(..., provider="selected")` sends a job to the chosen target.
 
 ### Rented machines over SSH
 
@@ -227,6 +227,17 @@ first connection shows the machine's fingerprint for you to confirm; if it chang
 refuses to connect. The machine needs Python; Jupyter is installed there (in `~/.nooscompute`) only
 when you press the button. Its Jupyter listens only on that machine and is reached through the SSH
 tunnel. NoosCompute cannot stop a rented machine, so stop it at the provider to end the billing.
+
+```python
+compute.submit("train.py", provider="ssh", machine="My 2x A100", data_parallel=2, mixed_precision="bf16")
+```
+
+A training job uses all strategies, as many GPUs as the machine has, and one job runs there at a time.
+The machine must run Linux and already have PyTorch. The job does not need Jupyter, and it goes on when
+this computer sleeps or loses its connection; NoosCompute follows it again afterwards. Checkpoints are
+copied here at most every five minutes, and all files at the end, when the copy on the machine
+(`~/.nooscompute/jobs`) is removed. If the machine ends first, continue elsewhere with `resume_from=old_job`.
+`machine` can be left out when there is only one.
 
 ### Ollama on this computer, the model on Kaggle's GPUs
 
@@ -274,7 +285,7 @@ the code or training settings, submit a new job from the SDK with `resume_from`.
 | Notebook cells on a Colab runtime | implemented; tested only with a stand-in server |
 | Notebook cells on a rented machine over SSH | implemented; tested only with an SSH server on this computer |
 | All strategies on local CPU processes | implemented, for testing |
-| Training jobs (`compute.submit`) on SSH hosts | not implemented; rejected with an error |
+| Training jobs (`compute.submit`) on a rented machine over SSH | implemented; tested only on the CPU, with an SSH server on this computer |
 
 ### Rules the scheduler enforces
 

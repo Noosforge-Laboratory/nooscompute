@@ -3,7 +3,7 @@
 use crate::{Cluster, Jobs, Services, api::{ApiError, Reply, conflict, not_found}, platform, services::invalid};
 use axum::{Json, Router, extract::{Path, Query, State}, http::StatusCode, routing::{delete, get, post}};
 use chrono::{DateTime, TimeDelta, Utc};
-use noos_core::{ProviderKind, RuntimeState, reminders::{KAGGLE_SESSION_HOURS, Usage, reminders}, scheduler::selectable};
+use noos_core::{Gpu, ProviderKind, RuntimeState, reminders::{KAGGLE_SESSION_HOURS, Usage, reminders}, scheduler::selectable};
 use noos_providers::probe;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -129,9 +129,11 @@ impl Targets {
             Ok(text) => serde_json::from_str(&text)?,
             Err(_) => Settings::default(),
         };
-        Ok(Arc::new(Self {
+        let targets = Arc::new(Self {
             cluster, jobs, services, python, file, settings: Mutex::new(settings), live: Mutex::default(), backends: Default::default(),
-        }))
+        });
+        let _ = targets.jobs.machines.set(Arc::downgrade(&targets));
+        Ok(targets)
     }
 
     fn change<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> anyhow::Result<R> {
@@ -214,6 +216,43 @@ impl Targets {
         };
         self.live.lock().unwrap().hosts.insert(h.id, state);
         out.map(drop)
+    }
+
+    // For training jobs
+
+    pub(crate) fn knows(&self, id: &str) -> bool {
+        self.host(id).is_ok_and(|h| h.trusted)
+    }
+
+    pub(crate) fn gpus(&self, id: &str) -> Vec<Gpu> {
+        let Ok(h) = self.host(id) else { return vec![] };
+        self.live.lock().unwrap().hosts.get(&h.id).and_then(|v| serde_json::from_value(v["host"]["gpus"].clone()).ok()).unwrap_or_default()
+    }
+
+    /// Looks at the wanted machine, or at the only one there is. Returns its id, name and GPUs, or why it cannot be used.
+    pub(crate) async fn ready_for_jobs(&self, wanted: Option<&str>) -> Result<(String, String, Vec<Gpu>), String> {
+        let hosts: Vec<Host> = self.settings.lock().unwrap().hosts.iter().filter(|h| h.trusted).cloned().collect();
+        if hosts.is_empty() { return Err("Add a rented machine on the GPUs page and confirm its fingerprint first.".into()) }
+        let names = || hosts.iter().map(|h| h.label.as_str()).collect::<Vec<_>>().join(", ");
+        let found: Vec<&Host> = hosts.iter().filter(|h| wanted.is_none_or(|w| w == h.label || w == format!("ssh:{}", h.id))).collect();
+        let h = match (found.as_slice(), wanted) {
+            ([one], _) => *one,
+            ([], _) => return Err(format!("There is no rented machine with that name. Known: {}.", names())),
+            (_, None) => return Err(format!("Say which machine with machine=\"...\". Known: {}.", names())),
+            _ => return Err("Several rented machines have that name. Use the machine's id.".into()),
+        };
+        self.check(h).await.map_err(|e| e.2)?;
+        let torch = self.live.lock().unwrap().hosts.get(&h.id).is_some_and(|v| v["setup"]["torch"] == true);
+        if !torch { return Err(format!("PyTorch is missing on {}. Install it there first.", h.label)) }
+        let id = format!("ssh:{}", h.id);
+        let gpus = self.gpus(&id);
+        Ok((id, h.label.clone(), gpus))
+    }
+
+    /// Runs a program with that machine's Python. It travels over standard input, so it does not show up in the process list.
+    pub(crate) async fn python(&self, id: &str, code: &str, limit: u64) -> anyhow::Result<String> {
+        let h = self.host(id).map_err(|e| anyhow::anyhow!(e.2))?;
+        self.remote(&h, &format!("{PYTHON}; exec \"$P\" -"), code, limit).await.map_err(|e| anyhow::anyhow!(e.2))
     }
 
     // Servers
@@ -646,6 +685,9 @@ async fn set_price(State(t): T, Path(id): Path<String>, Json(b): Json<Price>) ->
 
 async fn remove_host(State(t): T, Path(id): Path<String>) -> Reply {
     let h = t.host(&id)?;
+    if t.jobs.busy_machine(&id).await? {
+        return Err(conflict("A training job is running on this machine. Cancel it first, or wait for it to end."));
+    }
     t.backends.lock().await.remove(&id);
     t.live.lock().unwrap().keys.remove(&id);
     let _ = fs::remove_file(t.file.with_file_name(format!("known-host-{}", h.id)));

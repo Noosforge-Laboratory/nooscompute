@@ -168,7 +168,7 @@ impl Jobs {
         }
         let child = self.create(spec, files).await?;
         let child_id = child.id;
-        self.launch(child, Some(runtime), Some(checkpoint.path)).await?;
+        self.launch(child, Some(runtime.id.to_string()), Some(checkpoint.path)).await?;
         self.get(child_id).await
     }
 }

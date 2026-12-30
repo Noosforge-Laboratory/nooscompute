@@ -1,17 +1,20 @@
-//! One-GPU jobs on a runtime of the Colab compute account.
-use crate::jobs::{JobError, Jobs};
-use anyhow::{Context, bail, ensure};
+//! Jobs that run on another machine without us: one GPU on a runtime of the Colab compute account, or a rented
+//! machine over SSH. Both keep their files in one folder there, which `colab_helper.py` reads.
+use crate::{Targets, jobs::{JobError, Jobs}};
+use anyhow::{Context, anyhow, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use noos_core::{scheduler::{self, Worker}, *};
-use noos_providers::jupyter::JupyterError;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::{Component, Path, PathBuf}, time::{Duration, Instant}};
+use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::mpsc};
 use uuid::Uuid;
 
 const PART: u64 = 32 << 20;
+/// Over SSH a part of an upload travels inside the program that writes it, so it is smaller.
+const UPLOAD_PART: u64 = 8 << 20;
+const MACHINE_ROOT: &str = "~/.nooscompute/jobs";
 const SOURCE_LIMIT: usize = 4 << 20;
 /// Free runtimes can vanish, so checkpoints are copied here while training runs.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(300);
@@ -30,6 +33,18 @@ struct Remote {
     name: String,
     bytes: u64,
     inode: u64,
+}
+
+enum Place {
+    Colab(Runtime),
+    /// Its id on the GPUs page.
+    Machine(String),
+}
+
+impl Place {
+    fn word(&self) -> &'static str {
+        match self { Self::Colab(_) => "runtime", Self::Machine(_) => "machine" }
+    }
 }
 
 fn device(r: &Runtime) -> &'static str {
@@ -70,53 +85,110 @@ impl Jobs {
         Ok(r)
     }
 
-    fn colab_root(&self, id: Uuid) -> String {
-        format!("{}/{id}", self.paths.colab_root)
+    fn targets(&self) -> anyhow::Result<Arc<Targets>> {
+        self.machines.get().and_then(|t| t.upgrade()).context("rented machines are not available")
     }
 
-    async fn colab_runtime(&self, job: &Job) -> anyhow::Result<Runtime> {
-        let id = Uuid::parse_str(job.external_ref.as_deref().context("the job has no runtime")?)?;
-        self.store.runtime(id).await?.context("the runtime's account was removed")
+    /// The machine this job will run on. It must be free: two jobs would share the GPUs and slow each other down.
+    pub(crate) async fn place_on_machine(&self, spec: &JobSpec) -> Result<String, JobError> {
+        let (id, label, gpus) = self.targets()?.ready_for_jobs(spec.machine.as_deref()).await.map_err(JobError::Conflict)?;
+        if self.busy_machine(&id).await? {
+            return Err(JobError::Conflict(format!("{label} is already running a job.")));
+        }
+        let no_bf16 = gpus.iter().any(|g| g.compute_capability.as_deref().and_then(|c| c.split('.').next()?.parse::<u32>().ok()).is_some_and(|c| c < 8));
+        match spec.mixed_precision.as_str() {
+            "fp16" if gpus.is_empty() => return Err(JobError::Conflict(format!("fp16 training needs a GPU, and {label} has none."))),
+            "bf16" if no_bf16 => return Err(JobError::Conflict(format!("The GPUs of {label} have no native bf16 support. Use fp16."))),
+            _ => {}
+        }
+        let slots = if gpus.is_empty() { crate::jobs::LOCAL_PROCESSES } else { gpus.len() as u32 };
+        let worker = Worker { runtime_id: Uuid::nil(), account_id: Uuid::nil(), provider: ProviderKind::Ssh, is_compute_account: true, gpus: slots };
+        scheduler::validate(&[worker], spec.ranks()).map_err(|e| JobError::Conflict(format!("{label}: {e}")))?;
+        Ok(id)
     }
 
-    async fn helper<T: DeserializeOwned>(&self, r: &Runtime, id: Uuid, mut request: Value) -> Result<T, JupyterError> {
-        request["root"] = json!(self.colab_root(id));
+    pub(crate) async fn busy_machine(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.store.jobs().await?.iter().any(|j| {
+            j.spec.provider == ProviderKind::Ssh && !j.state.is_terminal() && j.state != JobState::Created && j.external_ref.as_deref() == Some(id)
+        }))
+    }
+
+    fn remote_root(&self, place: &Place, id: Uuid) -> String {
+        match place {
+            Place::Colab(_) => format!("{}/{id}", self.paths.colab_root),
+            Place::Machine(_) => format!("{MACHINE_ROOT}/{id}"),
+        }
+    }
+
+    async fn place(&self, job: &Job) -> anyhow::Result<Place> {
+        let reference = job.external_ref.as_deref().context("the job has no runtime")?;
+        if job.spec.provider == ProviderKind::Ssh {
+            ensure!(self.targets()?.knows(reference), "The machine was removed from NoosCompute");
+            return Ok(Place::Machine(reference.into()));
+        }
+        Ok(Place::Colab(self.store.runtime(Uuid::parse_str(reference)?).await?.context("the runtime's account was removed")?))
+    }
+
+    async fn helper<T: DeserializeOwned>(&self, place: &Place, id: Uuid, mut request: Value) -> anyhow::Result<T> {
+        request["root"] = json!(self.remote_root(place, id));
         let code = include_str!("colab_helper.py").replace("@PAYLOAD@", &BASE64_STANDARD.encode(request.to_string()));
-        let (jupyter, kernel) = self.cluster.helper_kernel(r).await?;
-        let out = jupyter.execute(&kernel, &code, Duration::from_secs(600)).await?;
+        let out = match place {
+            Place::Colab(r) => {
+                let (jupyter, kernel) = self.cluster.helper_kernel(r).await?;
+                jupyter.execute(&kernel, &code, Duration::from_secs(600)).await?
+            }
+            Place::Machine(m) => self.targets()?.python(m, &code, 600).await?,
+        };
         out.lines().find_map(|l| l.strip_prefix("NOOS_RESULT ")).and_then(|l| serde_json::from_str(l).ok())
-            .ok_or_else(|| JupyterError::Protocol("the runtime gave no usable answer".into()))
+            .ok_or_else(|| anyhow!("the {} gave no usable answer", place.word()))
     }
 
-    pub(crate) async fn run_colab(&self, job: &Job, checkpoint: Option<PathBuf>) -> anyhow::Result<()> {
-        let r = self.colab_runtime(job).await?;
+    pub(crate) async fn run_remote(&self, job: &Job, checkpoint: Option<PathBuf>) -> anyhow::Result<()> {
+        let place = self.place(job).await?;
         let mut env = self.env(&job.spec);
         if let Some(from) = job.spec.resume_from {
             let newest = match checkpoint {
                 Some(path) => path,
                 None => self.local_checkpoint(from, true).await?.context("no intact checkpoint to resume from")?.path,
             };
-            self.upload(&r, job.id, &newest).await.context("could not upload the checkpoint")?;
-            env.insert("NOOS_RESUME_DIR", format!("{}/resume", self.colab_root(job.id)));
+            self.upload(&place, job.id, &newest).await.context("could not upload the checkpoint")?;
+            env.insert("NOOS_RESUME_DIR", format!("{}/resume", self.remote_root(&place, job.id)));
         }
-        let payload = json!({"root": self.colab_root(job.id), "files": self.source_files(job.id)?, "env": env, "nproc": job.spec.ranks(),
-                             "device": device(&r), "script": job.spec.script, "args": job.spec.args});
+        let device = match &place {
+            Place::Colab(r) => device(r),
+            Place::Machine(m) => if self.targets()?.gpus(m).is_empty() { "cpu" } else { "cuda" },
+        };
+        let payload = json!({"root": self.remote_root(&place, job.id), "files": self.source_files(job.id)?, "env": env, "nproc": job.spec.ranks(),
+                             "device": device, "script": job.spec.script, "args": job.spec.args, "detach": matches!(place, Place::Machine(_))});
         let code = include_str!("colab_start.py").replace("@PAYLOAD@", &BASE64_STANDARD.encode(payload.to_string()));
         ensure!(code.len() <= SOURCE_LIMIT, "The job files are too large. Have the script download its data instead.");
-        let jupyter = self.cluster.jupyter(r.id).context("the runtime is no longer connected")?;
-        let kernel = jupyter.start_kernel().await?;
-        jupyter.submit(&kernel, &code).await?;
-        self.set(job.id, JobState::Running, None).await;
-        self.watch_colab(job).await;
-        let _ = jupyter.delete_kernel(&kernel).await; // Already gone if the runtime ended.
+        match &place {
+            Place::Colab(r) => {
+                let jupyter = self.cluster.jupyter(r.id).context("the runtime is no longer connected")?;
+                let kernel = jupyter.start_kernel().await?;
+                jupyter.submit(&kernel, &code).await?;
+                self.set(job.id, JobState::Running, None).await;
+                self.watch_remote(job).await;
+                let _ = jupyter.delete_kernel(&kernel).await; // Already gone if the runtime ended.
+            }
+            Place::Machine(m) => {
+                if let Err(e) = self.targets()?.python(m, &code, 600).await {
+                    // The connection may have ended just after the job began.
+                    let began = self.helper::<Poll>(&place, job.id, json!({"op": "poll", "offset": 0})).await.is_ok_and(|p| p.started);
+                    ensure!(began, "The job could not be started. {e:#}");
+                }
+                self.set(job.id, JobState::Running, None).await;
+                self.watch_remote(job).await;
+            }
+        }
         Ok(())
     }
 
     /// Follows a started job to its end. Also used after a controller restart.
-    pub(crate) async fn watch_colab(&self, job: &Job) {
+    pub(crate) async fn watch_remote(&self, job: &Job) {
         let have = self.saved_lines(job.id).await;
         let (sender, receiver) = mpsc::channel(256);
-        let (result, saved) = tokio::join!(self.poll_colab(job, sender), self.ingest(job.id, receiver, have));
+        let (result, saved) = tokio::join!(self.poll_remote(job, sender), self.ingest(job.id, receiver, have));
         if let Err(e) = saved {
             tracing::error!(job = %job.id, "could not save the log: {e:#}");
         }
@@ -139,22 +211,24 @@ impl Jobs {
         }
     }
 
-    async fn poll_colab(&self, job: &Job, lines: mpsc::Sender<String>) -> anyhow::Result<i32> {
+    async fn poll_remote(&self, job: &Job, lines: mpsc::Sender<String>) -> anyhow::Result<i32> {
         let (mut offset, mut partial, mut silent) = (0, Vec::new(), 0);
         let mut copied: Option<(Instant, String)> = None;
         loop {
-            let r = self.colab_runtime(job).await?;
-            if r.state == RuntimeState::Expired {
+            let r = self.place(job).await?;
+            if matches!(&r, Place::Colab(r) if r.state == RuntimeState::Expired) {
                 bail!("Colab ended the runtime before the job finished");
             }
             let p: Poll = match self.helper(&r, job.id, json!({"op": "poll", "offset": offset})).await {
                 Ok(p) => p,
                 Err(e) => {
-                    // Unknown is not failed: only Google no longer listing the runtime ends the job.
-                    tracing::warn!(job = %job.id, "cannot reach the runtime: {e}");
-                    self.set(job.id, JobState::Running, Some(&format!("Cannot reach the runtime, retrying: {e}"))).await;
+                    // Unknown is not failed: only Google no longer listing the runtime, or you removing the machine, ends the job.
+                    tracing::warn!(job = %job.id, "cannot reach the {}: {e}", r.word());
+                    self.set(job.id, JobState::Running, Some(&format!("Cannot reach the {}, retrying: {e}", r.word()))).await;
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    self.cluster.refresh(r.account_id).await;
+                    if let Place::Colab(r) = &r {
+                        self.cluster.refresh(r.account_id).await;
+                    }
                     silent = -1;
                     continue;
                 }
@@ -182,17 +256,18 @@ impl Jobs {
             // The exit marker follows the process end by a moment, and starting takes a while.
             silent = if p.alive { 0 } else { silent + 1 };
             if silent > if p.started { 5 } else { 30 } {
-                bail!("The job stopped without reporting a result; its kernel was probably restarted");
+                bail!("The job stopped without reporting a result; its {} was probably restarted", if matches!(r, Place::Colab(_)) { "kernel" } else { "machine" });
             }
             if self.store.job(job.id).await?.is_some_and(|j| j.state == JobState::Cancelled) {
                 let _: Result<Value, _> = self.helper(&r, job.id, json!({"op": "kill"})).await;
             }
             self.copy_checkpoint(job, &r, &mut copied).await;
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            // Every look at a machine is a new SSH connection.
+            tokio::time::sleep(Duration::from_secs(if matches!(r, Place::Colab(_)) { 2 } else { 5 })).await;
         }
     }
 
-    async fn copy_checkpoint(&self, job: &Job, r: &Runtime, copied: &mut Option<(Instant, String)>) {
+    async fn copy_checkpoint(&self, job: &Job, r: &Place, copied: &mut Option<(Instant, String)>) {
         if copied.as_ref().is_some_and(|(at, _)| at.elapsed() < CHECKPOINT_EVERY) {
             return;
         }
@@ -215,7 +290,7 @@ impl Jobs {
     }
 
     async fn collect(&self, job: &Job) -> anyhow::Result<()> {
-        let r = self.colab_runtime(job).await?;
+        let r = self.place(job).await?;
         let files: Vec<Remote> = self.helper(&r, job.id, json!({"op": "list"})).await?;
         let mut have: HashMap<u64, PathBuf> = HashMap::new();
         for f in files {
@@ -243,7 +318,7 @@ impl Jobs {
         Ok(self.dir(id).join("work").join(name))
     }
 
-    async fn download(&self, r: &Runtime, id: Uuid, name: &str) -> anyhow::Result<()> {
+    async fn download(&self, r: &Place, id: Uuid, name: &str) -> anyhow::Result<()> {
         let target = self.target(id, name)?;
         tokio::fs::create_dir_all(target.parent().context("no parent folder")?).await?;
         let remote = format!("work/{name}");
@@ -252,9 +327,15 @@ impl Jobs {
         let mut file = tokio::fs::File::create(&part).await?;
         let (mut hash, mut offset) = (Sha256::new(), 0);
         loop {
-            let _: Value = self.helper(r, id, json!({"op": "cut", "name": remote, "offset": offset, "bytes": PART})).await?;
-            let jupyter = self.cluster.jupyter(r.id).context("the runtime is no longer connected")?;
-            let data = BASE64_STANDARD.decode(jupyter.read_file(&format!("{}/part", self.colab_root(id))).await?)?;
+            let encoded = match r {
+                Place::Colab(c) => {
+                    let _: Value = self.helper(r, id, json!({"op": "cut", "name": remote, "offset": offset, "bytes": PART})).await?;
+                    let jupyter = self.cluster.jupyter(c.id).context("the runtime is no longer connected")?;
+                    jupyter.read_file(&format!("{}/part", self.remote_root(r, id))).await?
+                }
+                Place::Machine(_) => self.helper(r, id, json!({"op": "read", "name": remote, "offset": offset, "bytes": PART})).await?,
+            };
+            let data = BASE64_STANDARD.decode(encoded)?;
             hash.update(&data);
             file.write_all(&data).await?;
             offset += data.len() as u64;
@@ -268,21 +349,27 @@ impl Jobs {
         Ok(())
     }
 
-    async fn upload(&self, r: &Runtime, id: Uuid, path: &Path) -> anyhow::Result<()> {
+    async fn upload(&self, r: &Place, id: Uuid, path: &Path) -> anyhow::Result<()> {
         let name = format!("resume/{}", path.file_name().and_then(|n| n.to_str()).context("bad file name")?);
         let _: Value = self.helper(r, id, json!({"op": "mkdir"})).await?;
         let mut file = tokio::fs::File::open(path).await?;
         let (mut hash, mut offset) = (Sha256::new(), 0);
         loop {
             let mut data = Vec::new();
-            (&mut file).take(PART).read_to_end(&mut data).await?;
+            (&mut file).take(if matches!(r, Place::Colab(_)) { PART } else { UPLOAD_PART }).read_to_end(&mut data).await?;
             if data.is_empty() {
                 break;
             }
             hash.update(&data);
-            let jupyter = self.cluster.jupyter(r.id).context("the runtime is no longer connected")?;
-            jupyter.write_file(&format!("{}/part", self.colab_root(id)), &BASE64_STANDARD.encode(&data)).await?;
-            let _: Value = self.helper(r, id, json!({"op": "append", "name": name, "offset": offset})).await?;
+            let mut append = json!({"op": "append", "name": name, "offset": offset});
+            match r {
+                Place::Colab(c) => {
+                    let jupyter = self.cluster.jupyter(c.id).context("the runtime is no longer connected")?;
+                    jupyter.write_file(&format!("{}/part", self.remote_root(r, id)), &BASE64_STANDARD.encode(&data)).await?;
+                }
+                Place::Machine(_) => append["data"] = json!(BASE64_STANDARD.encode(&data)),
+            }
+            let _: Value = self.helper(r, id, append).await?;
             offset += data.len() as u64;
         }
         let remote: String = self.helper(r, id, json!({"op": "digest", "name": name})).await?;

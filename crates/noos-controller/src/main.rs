@@ -48,7 +48,6 @@ async fn main() -> Result<()> {
     tokio::spawn(cluster.clone().run_telemetry());
 
     let jobs = Jobs::new(cluster.clone(), kaggle, paths);
-    jobs.resume_after_restart().await?;
 
     // The user's own Jupyter environment when it has the SDK, so notebooks see its packages.
     let own = home.join("jupyter-env");
@@ -62,6 +61,7 @@ async fn main() -> Result<()> {
         registry: "https://registry.ollama.ai".into(),
     });
     let targets = Targets::new(cluster.clone(), jobs.clone(), services.clone(), python)?;
+    jobs.resume_after_restart().await?; // Needs the rented machines, which `targets` knows.
     tokio::spawn(targets.clone().run());
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await
