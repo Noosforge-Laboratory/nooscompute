@@ -117,6 +117,8 @@ pub fn router(cluster: Arc<Cluster>, jobs: Arc<Jobs>, services: Arc<Services>, t
         .merge(Router::new()
             .route("/providers/kaggle", get(kaggle))
             .route("/jobs", get(list_jobs).post(create_job).layer(DefaultBodyLimit::max(64 << 20)))
+            .route("/notify", get(notify_status))
+            .route("/notify/test", post(notify_test))
             .route("/jobs/{id}", get(get_job))
             .route("/jobs/{id}/recovery", get(job_recovery))
             .route("/jobs/{id}/resume", post(resume_job))
@@ -352,6 +354,15 @@ type JobsApp = State<Arc<Jobs>>;
 async fn kaggle(State(j): JobsApp) -> Reply {
     let who = j.kaggle.whoami().await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, "kaggle", e.message))?;
     Ok(Json(json!(who)))
+}
+
+async fn notify_status(State(j): State<Arc<Jobs>>) -> Reply {
+    Ok(Json(j.notify.get().ok_or_else(|| not_found("Notifications"))?.status()))
+}
+
+async fn notify_test(State(j): State<Arc<Jobs>>) -> Reply {
+    let sent = j.notify.get().ok_or_else(|| not_found("Notifications"))?.test().await;
+    sent.map(Json).map_err(|m| ApiError(StatusCode::BAD_REQUEST, "invalid", m))
 }
 
 async fn list_jobs(State(j): JobsApp) -> Reply {

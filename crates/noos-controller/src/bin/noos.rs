@@ -14,6 +14,7 @@ const HELP: &str = "noos: GPU notebooks, chat and training
   noos status          what is running
   noos stop            stop NoosCompute and free the GPUs it uses
   noos restart         stop and start, for example after an update
+  noos notify          Telegram or webhook messages when a job ends; noos notify test sends one
   noos logs            the controller's log";
 
 struct Noos { http: Client, home: PathBuf, port: u16, token: String }
@@ -111,6 +112,26 @@ impl Noos {
         println!("Ollama     {}", services["ollama"]["state"].as_str().unwrap_or("?"));
         println!("Jupyter    {}", services["jupyter"]["state"].as_str().unwrap_or("?"));
         println!("Notebooks  run on {}", targets["active"].as_str().unwrap_or("?"));
+        Ok(())
+    }
+
+    async fn notify(&self, test: bool) -> Result<()> {
+        if test {
+            let sent = self.call(Some(json!({})), "/notify/test").await?;
+            for c in sent.as_array().into_iter().flatten() {
+                println!("{:<10} {}", c["channel"].as_str().unwrap_or("?"), c["error"].as_str().map_or("sent".into(), |e| format!("not sent: {e}")));
+            }
+            if sent.as_array().is_some_and(|l| l.iter().any(|c| !c["error"].is_null())) { std::process::exit(1) }
+            return Ok(());
+        }
+        let v = self.call(None, "/notify").await?;
+        let on: Vec<&str> = v["channels"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).collect();
+        match v["problem"].as_str() {
+            Some(p) => println!("Problem    {p}"),
+            None if on.is_empty() => println!("Off. To turn it on, create the file below; the README shows how."),
+            None => println!("On         {}", on.join(", ")),
+        }
+        println!("File       {}", v["file"].as_str().unwrap_or("?"));
         Ok(())
     }
 
@@ -236,6 +257,11 @@ async fn run() -> Result<()> {
         }
         Some("models") => { noos.start().await?; noos.models().await?; }
         Some("status") => noos.status().await?,
+        Some("notify") => match args.next().as_deref() {
+            None => noos.notify(false).await?,
+            Some("test") => noos.notify(true).await?,
+            Some(other) => bail!("Unknown: noos notify {other}\n\n{HELP}"),
+        },
         Some("stop") => noos.stop().await?,
         Some("restart") => { noos.stop().await?; noos.start().await?; println!("Started."); }
         Some("logs") => print!("{}", fs::read_to_string(noos.log()).unwrap_or_default()),

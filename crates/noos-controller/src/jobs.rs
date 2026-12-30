@@ -1,5 +1,5 @@
 //! Job lifecycle: validate, place, run, follow the log, collect files.
-use crate::{Cluster, Targets, platform};
+use crate::{Cluster, Notifier, Targets, platform};
 use anyhow::Context;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use noos_core::{scheduler::{self, Worker}, *};
@@ -50,6 +50,7 @@ pub struct Jobs {
     pub(crate) colab_start: tokio::sync::Mutex<()>,
     /// Knows the rented machines. Weak, because it holds these jobs.
     pub(crate) machines: OnceLock<Weak<Targets>>,
+    pub notify: OnceLock<Arc<Notifier>>,
 }
 
 /// Splits a log line into user output and a launcher event. Progress bars leave their line
@@ -104,7 +105,7 @@ fn validate(spec: &JobSpec, files: &BTreeMap<String, String>) -> Result<(), JobE
 
 impl Jobs {
     pub fn new(cluster: Arc<Cluster>, kaggle: Kaggle, paths: JobPaths) -> Arc<Self> {
-        Arc::new(Self { store: cluster.store.clone(), kaggle, paths, cluster, local: Mutex::default(), colab_start: Default::default(), machines: OnceLock::new() })
+        Arc::new(Self { store: cluster.store.clone(), kaggle, paths, cluster, local: Mutex::default(), colab_start: Default::default(), machines: OnceLock::new(), notify: OnceLock::new() })
     }
 
     pub(crate) fn dir(&self, id: Uuid) -> PathBuf {
@@ -116,13 +117,19 @@ impl Jobs {
     }
 
     pub(crate) async fn set(&self, id: Uuid, state: JobState, error: Option<&str>) {
-        while let Err(e) = self.store.set_job_state(id, state, error).await {
-            tracing::error!(job = %id, "could not save job state {}: {e:#}", state.as_str());
+        let changed = loop {
+            match self.store.set_job_state(id, state, error).await {
+                Ok(changed) => break changed,
+                Err(e) => tracing::error!(job = %id, "could not save job state {}: {e:#}", state.as_str()),
+            }
             if !state.is_terminal() {
-                break; // The next check sets it again.
+                break false; // The next check sets it again.
             }
             // A lost final state would leave the job unfinished forever, e.g. while the disk is full.
             tokio::time::sleep(Duration::from_secs(10)).await;
+        };
+        if changed && state.is_terminal() && let Some(notify) = self.notify.get().cloned() && let Ok(Some(job)) = self.store.job(id).await {
+            tokio::spawn(async move { notify.job(&job).await });
         }
         let _ = self.cluster.events.send(json!({"type": "job", "job_id": id, "state": state}));
     }

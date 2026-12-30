@@ -230,12 +230,13 @@ impl Store {
     }
 
     /// A finished job never changes again.
-    pub async fn set_job_state(&self, id: Uuid, state: JobState, error: Option<&str>) -> Result<()> {
-        sqlx::query("UPDATE jobs SET state=?, error=?, finished_at=?
+    /// False when the job had already ended: a final state never changes.
+    pub async fn set_job_state(&self, id: Uuid, state: JobState, error: Option<&str>) -> Result<bool> {
+        let done = sqlx::query("UPDATE jobs SET state=?, error=?, finished_at=?
                      WHERE id=? AND state NOT IN ('succeeded','failed','cancelled')")
             .bind(state.as_str()).bind(error).bind(state.is_terminal().then(Utc::now)).bind(id.to_string())
             .execute(&self.pool).await?;
-        Ok(())
+        Ok(done.rows_affected() > 0)
     }
 
     pub async fn set_job_ref(&self, id: Uuid, external_ref: &str, url: &str) -> Result<()> {

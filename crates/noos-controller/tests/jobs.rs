@@ -1,6 +1,6 @@
 //! Jobs through the Python SDK: real two-process DDP on CPU, and the Kaggle lifecycle
 //! against a test-only stand-in for Kaggle.
-use noos_controller::{Cluster, Config, JobPaths, Jobs, ServiceConfig, Services, Targets, router};
+use noos_controller::{Cluster, Config, JobPaths, Jobs, Notifier, ServiceConfig, Services, Targets, router};
 use noos_providers::{bridge::Bridge, kaggle::Kaggle};
 use noos_store::Store;
 use std::path::PathBuf;
@@ -92,6 +92,16 @@ assert [e["step"] for e in k.metrics()] == [1, 2], "replayed log lines must not 
 assert k.download("model.pt", tmp / "k.pt").read_bytes() == b"weights"
 push = json.loads(pathlib.Path(os.environ["NOOS_FAKE_KAGGLE"], "push.json").read_text())
 assert push["datasets"] == ["o/d"] and push["timeout_seconds"] == 300 and push["internet"] is False
+
+# Each end was told once; the cancelled job and the ones that never ran were not.
+stage("notifications")
+assert c._request("GET", "/notify")["channels"] == ["Webhook"]
+ends = {j["id"]: j["state"] for j in c._request("GET", "/jobs") if j["state"] in ("succeeded", "failed")}
+deadline = time.monotonic() + 20
+while len(told := [json.loads(l) for l in (tmp / "told").read_text(encoding="utf-8").splitlines()]) < len(ends) and time.monotonic() < deadline: time.sleep(.2)
+assert len(told) == len(ends) > 7 and {t["job"]: t["state"] for t in told} == ends, (told, ends)
+assert f.id in ends and s.id not in ends
+assert c._request("POST", "/notify/test", {}) == [{"channel": "Webhook", "error": None}]
 print("SDK OK")
 "#;
 
@@ -113,6 +123,16 @@ async fn sdk_runs_jobs() {
     let jobs = Jobs::new(cluster.clone(), Kaggle(Bridge::kaggle(python.clone(), dir)), paths);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let told = tmp.join("told");
+    std::fs::write(&told, "").unwrap();
+    let hook = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = serde_json::json!({"webhook": {"url": format!("http://{}/", hook.local_addr().unwrap())}});
+    std::io::Write::write_all(&mut noos_controller::platform::private_file().create(true).open(tmp.join("notify.json")).unwrap(), settings.to_string().as_bytes()).unwrap();
+    let app = axum::Router::new().route("/", axum::routing::post(async move |body: String| { // Other programs may look at an open port with GET.
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&told).unwrap(), format!("{body}\n").as_bytes()).unwrap();
+    }));
+    tokio::spawn(async move { axum::serve(hook, app).await.unwrap() });
+    let _ = jobs.notify.set(Notifier::new(tmp.join("notify.json")).unwrap().into());
     let services = Services::new(ServiceConfig { python: "/nonexistent".into(), package: "/nonexistent".into(), home: "/nonexistent".into(), ollama_port: 1, jupyter_port: 1, port, registry: "http://127.0.0.1:1".into() });
     let targets = Targets::new(cluster.clone(), jobs.clone(), services.clone(), "/nonexistent".into()).unwrap();
     tokio::spawn(async move { axum::serve(listener, router(cluster, jobs, services, targets, "tok", port, "/nonexistent".into())).await.unwrap() });
