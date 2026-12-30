@@ -5,7 +5,8 @@ All notable changes to NoosCompute are documented here. The format follows [Keep
 ## [Unreleased]
 
 ### Fixed
-- Windows: when one training process of a local job failed, PyTorch's Ctrl+C also reached other programs in the same console window and could stop them. Local jobs now have a hidden console of their own.
+- Windows: when one training process of a local job failed, PyTorch's Ctrl+C also reached other programs in the same console window and could stop them. The training processes now have a hidden console of their own.
+- Windows: training speed was missing when a step took less than about 15 ms.
 
 ## [0.1.0] - 2026-12-29
 
