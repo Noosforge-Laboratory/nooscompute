@@ -249,7 +249,7 @@ impl Jobs {
             .arg(dir.join("src").join(&job.spec.script)).args(&job.spec.args)
             .current_dir(dir.join("work")).env("PYTHONPATH", &self.paths.package).env("PYTHONUTF8", "1").envs(self.env(&job.spec))
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        platform::own_group(&mut command);
+        platform::own_console(&mut command);
         if let Some(from) = job.spec.resume_from {
             command.env("NOOS_RESUME_DIR", self.dir(from).join("work"));
         }

@@ -58,6 +58,8 @@ mod system {
 
     /// Lets the functions below reach the child and what it starts, without reaching the controller.
     pub fn own_group(command: &mut Command) -> &mut Command { command.process_group(0) }
+    /// Only Windows needs more than a group; see there.
+    pub fn own_console(command: &mut Command) -> &mut Command { own_group(command) }
 
     async fn kill(name: &str, target: String) {
         let _ = Command::new("kill").args([name, "--", &target]).stderr(Stdio::null()).status().await;
@@ -124,6 +126,10 @@ mod system {
     }
 
     pub fn own_group(command: &mut Command) -> &mut Command { command.creation_flags(CREATE_NEW_PROCESS_GROUP) }
+
+    /// Also a hidden console of its own. When a rank fails, PyTorch sends Ctrl+C to the others, and Windows gives
+    /// that to every program on the same console, this one's caller included. Ends with `terminate_group`, not `interrupt`.
+    pub fn own_console(command: &mut Command) -> &mut Command { command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP) }
 
     /// Ctrl+Break, since Ctrl+C cannot be sent to one group. The Python helpers treat it like Ctrl+C.
     pub async fn interrupt(pid: u32) {

@@ -2,6 +2,11 @@
 
 All notable changes to NoosCompute are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+- Windows: when one training process of a local job failed, PyTorch's Ctrl+C also reached other programs in the same console window and could stop them. Local jobs now have a hidden console of their own.
+
 ## [0.1.0] - 2026-12-29
 
 First release.
