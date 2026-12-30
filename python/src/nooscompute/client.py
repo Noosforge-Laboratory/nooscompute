@@ -75,6 +75,20 @@ class Compute:
     def jobs(self):
         return [Job(self, j["id"]) for j in self._request("GET", "/jobs")]
 
+    def compare(self, jobs, metric="loss"):
+        """One dict per job: its arguments, and the last, lowest and highest value of a metric it logged.
+
+        Values are None for a job that never logged the metric. Works with pandas.DataFrame(...).
+        """
+        rows = []
+        for job in jobs:
+            found = [(m[metric], m["step"]) for m in job.metrics() if isinstance(m.get(metric), (int, float))]
+            low, high = (min(found), max(found)) if found else ((None, None), (None, None))
+            spec = job.status()
+            rows.append({"job": job.id, "name": spec["spec"]["name"], "args": " ".join(spec["spec"]["args"]), "state": spec["state"],
+                         "last": found[-1][0] if found else None, "lowest": low[0], "lowest_step": low[1], "highest": high[0], "highest_step": high[1]})
+        return rows
+
     def submit(self, script, strategy="ddp", data_parallel=None, pipeline_parallel=None, mixed_precision="no",
                provider="kaggle", files=(), args=(), datasets=(), resume_from=None, timeout_minutes=None, internet=False, name=None,
                machine=None):

@@ -127,6 +127,12 @@ job.wait(); job.download("model.pt")
 Dữ liệu lớn nên để trong Kaggle dataset: `datasets=["owner/name"]`. Chạy tiếp một lần huấn luyện cũ
 bằng `resume_from=old_job`.
 
+### So sánh các lần chạy
+
+`ctx.log(step, loss, val_accuracy=acc)` ghi thêm được mọi con số. Trong **Training Jobs**, đánh dấu hai đến bốn
+tác vụ để xem một chỉ số của tất cả trên cùng một biểu đồ, kèm tham số và giá trị cuối, thấp nhất, cao nhất của
+từng lần chạy. Trong notebook: `compute.compare([job1, job2], metric="val_accuracy")`.
+
 ### Mô hình quá lớn cho một GPU
 
 ```python

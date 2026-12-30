@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api, type GpuEvent, type Job, type Kaggle, type Metric } from "./api";
 import type { Act } from "./App";
 import { Chart } from "./charts";
+import { Compare } from "./Compare";
+import { MAX_RUNS, toggle } from "./runs";
 import { ago, num, type Point } from "./format";
 import { Button, Card, Empty, Status } from "./ui";
 import { ColabRecovery } from "./ColabRecovery";
@@ -31,6 +33,7 @@ export function Jobs({ tick, act }: { tick: number; act: Act }) {
   const reload = useThrottled(tick);
   const [jobs, setJobs] = useState<Job[]>(), [selected, setSelected] = useState<string>();
   const [kaggle, setKaggle] = useState<Kaggle | string>(), [detail, setDetail] = useState<Detail>();
+  const [picked, setPicked] = useState<(string | null)[]>(Array(MAX_RUNS).fill(null)), many = picked.filter(Boolean).length;
   const current = jobs?.find((j) => j.id === selected) ?? jobs?.[0];
 
   useEffect(() => void api<Kaggle>("/providers/kaggle").then(setKaggle, (e: Error) => setKaggle(e.message)), []);
@@ -57,11 +60,14 @@ export function Jobs({ tick, act }: { tick: number; act: Act }) {
   return <>
     <p className="text-ink2">{kaggle == null ? "Checking Kaggle…" : typeof kaggle === "string" ? kaggle
       : `Kaggle: ${kaggle.user} · GPU quota this week: ${num(kaggle.gpu_hours_used, "", 1)} of ${num(kaggle.gpu_hours_total, " h", 1)} used`}</p>
-    <Card title="Jobs">
+    <Card title="Jobs" aside={jobs.length > 1 && <span className="text-sm text-ink2">Tick 2 to {MAX_RUNS} jobs to compare them</span>}>
       {!jobs.length ? <Empty>No jobs yet. Submit one from JupyterLab with compute.submit(…).</Empty> :
         <div className="overflow-x-auto"><table className="w-full max-lg:block lg:[&_td]:px-2 lg:[&_th]:px-2"><thead className="text-left text-ink2 max-lg:sr-only"><tr><th>Name</th><th>Runs on</th><th>Layout</th><th>State</th><th>Created</th><th /></tr></thead>
           <tbody className="max-lg:block">{jobs.map((j) => <tr key={j.id} className={`border-t border-line max-lg:grid max-lg:grid-cols-[1fr_auto] max-lg:gap-x-3 max-lg:gap-y-1 max-lg:p-3 ${j.id === current?.id ? "bg-page" : ""}`}>
-            <td className="min-w-0 wrap-anywhere lg:py-2"><button className="text-left font-medium underline" aria-current={j.id === current?.id} onClick={() => setSelected(j.id)}>{j.spec.name}</button>
+            <td className="min-w-0 wrap-anywhere lg:py-2">
+              {jobs.length > 1 && <input type="checkbox" className="mr-2 size-4 align-middle" aria-label={`Compare ${j.spec.name} ${j.id.slice(0, 8)}`} checked={picked.includes(j.id)}
+                disabled={many === MAX_RUNS && !picked.includes(j.id)} onChange={() => setPicked((p) => toggle(p, j.id))} />}
+              <button className="text-left font-medium underline" aria-current={j.id === current?.id} onClick={() => setSelected(j.id)}>{j.spec.name}</button>
               {j.spec.resume_from && <div className="text-xs text-ink2">From <button className="underline" onClick={() => setSelected(j.spec.resume_from ?? undefined)}>{j.spec.resume_from.slice(0, 8)}</button></div>}
             </td>
             <td className="wrap-anywhere">{PROVIDER[j.spec.provider] ?? j.spec.provider}{j.spec.machine && !j.spec.machine.startsWith("ssh:") && `: ${j.spec.machine}`}</td>
@@ -73,6 +79,7 @@ export function Jobs({ tick, act }: { tick: number; act: Act }) {
               {j.spec.provider !== "kaggle" && j.state === "running" && <Button onClick={() => act(() => api(`/jobs/${j.id}/cancel`, "POST"))}>Cancel</Button>}</td>
           </tr>)}</tbody></table></div>}
     </Card>
+    {many > 1 && <Compare jobs={jobs} picked={picked} reload={reload} clear={() => setPicked(Array(MAX_RUNS).fill(null))} />}
     {current?.spec.provider === "colab" && ["running", "failed"].includes(current.state) &&
       <ColabRecovery key={current.id + current.state} job={current} act={act} select={setSelected}
         onStarted={(child) => {
