@@ -98,7 +98,7 @@ stage("notifications")
 assert c._request("GET", "/notify")["channels"] == ["Webhook"]
 ends = {j["id"]: j["state"] for j in c._request("GET", "/jobs") if j["state"] in ("succeeded", "failed")}
 deadline = time.monotonic() + 20
-while len(told := [json.loads(l) for l in (tmp / "told").read_text().splitlines()]) < len(ends) and time.monotonic() < deadline: time.sleep(.2)
+while len(told := [json.loads(l) for l in (tmp / "told").read_text(encoding="utf-8").splitlines()]) < len(ends) and time.monotonic() < deadline: time.sleep(.2)
 assert len(told) == len(ends) > 7 and {t["job"]: t["state"] for t in told} == ends, (told, ends)
 assert f.id in ends and s.id not in ends
 assert c._request("POST", "/notify/test", {}) == [{"channel": "Webhook", "error": None}]
