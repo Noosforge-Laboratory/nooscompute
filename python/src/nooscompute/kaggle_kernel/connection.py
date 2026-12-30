@@ -75,7 +75,7 @@ class Connection:
             headers["X-XSRFToken"] = xsrf
         return headers
 
-    def http(self, method, path, body=None, timeout=60, renewed=False):
+    def http(self, method, path, body=None, timeout=60, renewed=False, tries=3):
         data = None if body is None else json.dumps(body).encode()
         query = "?" + urllib.parse.urlencode(self.query) if self.query else ""
         request = urllib.request.Request(self.base + path + query, data, {**self._headers(), "Content-Type": "application/json"}, method=method)
@@ -86,7 +86,10 @@ class Connection:
         except urllib.error.HTTPError as e:
             if e.code in (401, 403) and self.renew and not renewed and (fresh := self.renew()):
                 self.extra, self.query = fresh
-                return self.http(method, path, body, timeout, True)
+                return self.http(method, path, body, timeout, True, tries)
+            if e.code == 500 and method == "GET" and tries > 1:
+                time.sleep(.3)  # Jupyter fails to list its kernels for a moment while another one starts.
+                return self.http(method, path, body, timeout, renewed, tries - 1)
             if e.code in (401, 403, 404, 410):
                 raise Lost(f"The {self.name} session refused the connection (HTTP {e.code}). It may have ended.") from None
             raise ConnectionError(f"{self.name} answered HTTP {e.code}.") from None
