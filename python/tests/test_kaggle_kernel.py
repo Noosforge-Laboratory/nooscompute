@@ -51,7 +51,13 @@ class Session:
         raise AssertionError("the test Jupyter server did not start")
 
     def kernels(self):
-        return json.load(urllib.request.urlopen(f"{self.url}/api/kernels?token={self.token}"))
+        for tries in range(5):
+            try:
+                return json.load(urllib.request.urlopen(f"{self.url}/api/kernels?token={self.token}"))
+            except urllib.error.HTTPError as e:
+                if e.code != 500 or tries == 4:  # Jupyter fails to list its kernels for a moment while one starts.
+                    raise
+                time.sleep(.2)
 
     def stop(self):
         if self.process.poll() is None:
