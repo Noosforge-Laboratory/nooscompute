@@ -174,6 +174,24 @@ mọi batch cùng kích thước, các module không dùng chung trọng số, v
 Checkpoint chứa toàn bộ mô hình và optimizer: rank 0 cần từng ấy RAM, và ổ đĩa cần chỗ tạm cho ba bản.
 Các tác vụ có thể chạy tiếp checkpoint của nhau dù khác chiến lược.
 
+### Thông báo
+
+NoosCompute có thể nhắn cho bạn khi một tác vụ thành công hay thất bại. Tính năng này tắt cho đến khi bạn tạo tệp
+`~/.config/nooscompute/notify.json`, chỉ mình bạn đọc được (`chmod 600`), gồm một hoặc cả hai mục:
+
+```json
+{
+  "telegram": {"token": "TOKEN TỪ @BotFather", "chat": 123456789},
+  "webhook": {"url": "https://...", "format": "discord"},
+  "failures_only": false
+}
+```
+
+`format` là `slack`, `discord` hoặc `json` (mặc định, kèm id, tên, trạng thái và lỗi của tác vụ). Thử bằng
+`noos notify test`; không cần khởi động lại. Tin nhắn có tên tác vụ, thời gian chạy và lỗi nếu thất bại, nên những
+thông tin này sẽ rời khỏi máy bạn. Tác vụ bị huỷ thì không báo. Máy này là nơi gửi tin, nên nếu tác vụ Kaggle, Colab
+hay SSH kết thúc lúc NoosCompute không chạy, tin sẽ đến sau lần khởi động kế tiếp.
+
 ### Notebook trên máy bạn, cell chạy trên GPU của Kaggle
 
 ```sh

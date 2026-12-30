@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use noos_controller::{Cluster, Config, JobPaths, Jobs, ServiceConfig, Services, Targets, platform, router};
+use noos_controller::{Cluster, Config, JobPaths, Jobs, Notifier, ServiceConfig, Services, Targets, platform, router};
 use noos_providers::{bridge::Bridge, kaggle::Kaggle};
 use noos_store::Store;
 use std::{fs, io::Write, path::{Path, PathBuf}};
@@ -48,6 +48,7 @@ async fn main() -> Result<()> {
     tokio::spawn(cluster.clone().run_telemetry());
 
     let jobs = Jobs::new(cluster.clone(), kaggle, paths);
+    let _ = jobs.notify.set(Notifier::new(config.join("notify.json"))?.into());
 
     // The user's own Jupyter environment when it has the SDK, so notebooks see its packages.
     let own = home.join("jupyter-env");

@@ -176,6 +176,24 @@ leave one GPU waiting.
 A checkpoint holds the full model and optimizer: rank 0 needs that much CPU memory, and the
 disk briefly needs room for three. Jobs can resume each other's checkpoints across strategies.
 
+### Notifications
+
+NoosCompute can write to you when a job succeeds or fails. It is off until you create
+`~/.config/nooscompute/notify.json`, readable only by you (`chmod 600`), with one or both of:
+
+```json
+{
+  "telegram": {"token": "TOKEN FROM @BotFather", "chat": 123456789},
+  "webhook": {"url": "https://...", "format": "discord"},
+  "failures_only": false
+}
+```
+
+`format` is `slack`, `discord` or `json` (the default, with the job's id, name, state and error). Try it with
+`noos notify test`; no restart is needed. A message contains the job's name, how long it took and, after a failure,
+its error, so these leave your computer. Cancelled jobs are not reported. It is sent by this computer, so for a Kaggle,
+Colab or SSH job that ends while NoosCompute is not running, it comes after the next start.
+
 ### Notebooks on this computer, cells on Kaggle's GPUs
 
 ```sh
