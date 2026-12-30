@@ -127,6 +127,12 @@ job.wait(); job.download("model.pt")
 Large data belongs in a Kaggle dataset: `datasets=["owner/name"]`. Continue an earlier
 run with `resume_from=old_job`.
 
+### Compare runs
+
+`ctx.log(step, loss, val_accuracy=acc)` records any extra number. In **Training Jobs**, tick two to four
+jobs to see one metric of all of them in one chart, with each run's arguments and its last, lowest and
+highest value. In a notebook: `compute.compare([job1, job2], metric="val_accuracy")`.
+
 ### A model too large for one GPU
 
 ```python
