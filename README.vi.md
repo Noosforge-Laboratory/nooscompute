@@ -133,6 +133,20 @@ bằng `resume_from=old_job`.
 tác vụ để xem một chỉ số của tất cả trên cùng một biểu đồ, kèm tham số và giá trị cuối, thấp nhất, cao nhất của
 từng lần chạy. Trong notebook: `compute.compare([job1, job2], metric="val_accuracy")`.
 
+### Thử nhiều bộ tham số
+
+```python
+sweep = compute.sweep("train.py", {"lr": [1e-3, 3e-3], "width": [256, 1024]}, metric="val_loss", name="first try")
+sweep.run()                          # lần lượt từng bộ; at_once=2 để chạy hai bộ cùng lúc
+sweep.results()                      # tốt nhất đứng đầu
+sweep.best().download("model.pt")
+```
+
+Script nhận tham số dạng `--lr 0.001 --width 256`. `runs=10` chỉ thử mười tổ hợp chọn ngẫu nhiên; `mode="max"` dùng
+cho chỉ số càng cao càng tốt. Các tuỳ chọn khác giống `compute.submit`. Phải để notebook mở, vì chính nó khởi động
+lần chạy kế tiếp. Muốn chạy tiếp sau khi khởi động lại: `compute.open_sweep("first try", metric="val_loss").run()`.
+Mỗi lần chạy đều tính vào hạn mức GPU của bạn.
+
 ### Mô hình quá lớn cho một GPU
 
 ```python

@@ -5,6 +5,7 @@ All notable changes to NoosCompute are documented here. The format follows [Keep
 ## [Unreleased]
 
 ### Added
+- Hyperparameter sweeps: `compute.sweep(script, {"lr": [...]})` tries every combination or a random part, and ranks the runs.
 - Compare up to four runs: any metric in one chart in **Training Jobs**, and `compute.compare(jobs, metric)` in the SDK.
 - Training jobs on a rented machine over SSH: `compute.submit(..., provider="ssh")`. They keep running when this computer is off or offline.
 

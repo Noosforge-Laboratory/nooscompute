@@ -91,7 +91,7 @@ class Compute:
 
     def submit(self, script, strategy="ddp", data_parallel=None, pipeline_parallel=None, mixed_precision="no",
                provider="kaggle", files=(), args=(), datasets=(), resume_from=None, timeout_minutes=None, internet=False, name=None,
-               machine=None):
+               machine=None, sweep=None):
         """Register a job; call start() on the result to run it.
 
         provider: "kaggle" (two T4 GPUs), "colab" (one GPU, on a connected runtime of the
@@ -104,6 +104,7 @@ class Compute:
         files: extra local files the script needs, placed next to it.
         datasets: Kaggle datasets ("owner/name"), mounted under /kaggle/input.
         internet: let the Kaggle run reach the Internet, e.g. to download pretrained weights.
+        sweep: used by sweep(), to find its runs again.
         machine: which rented machine (its name on the GPUs page), if there are several.
         resume_from: an earlier Job (or its id) whose latest valid checkpoint to continue from.
         """
@@ -127,10 +128,43 @@ class Compute:
             "data_parallel": data_parallel, "pipeline_parallel": pipeline_parallel,
             "mixed_precision": mixed_precision, "script": names[0], "args": [str(a) for a in args],
             "files": {p.name: base64.b64encode(p.read_bytes()).decode() for p in paths},
-            "datasets": list(datasets), "internet": internet, "timeout_minutes": timeout_minutes, "machine": machine,
+            "datasets": list(datasets), "internet": internet, "timeout_minutes": timeout_minutes, "machine": machine, "sweep": sweep,
             "resume_from": resume_from.id if isinstance(resume_from, Job) else resume_from,
         })
         return Job(self, job["id"])
+
+    def sweep(self, script, space, metric="loss", mode="min", runs=None, seed=0, name=None, args=(), **options):
+        """Registers one job per combination of settings; call run() on the result.
+
+            sweep = compute.sweep("train.py", {"lr": [1e-3, 3e-3], "width": [256, 1024]}, metric="val_loss")
+            sweep.run()
+            sweep.results(); sweep.best().download("model.pt")
+
+        space: each setting is passed to the script as --name value; True passes only --name, False nothing.
+        metric, mode: what ctx.log recorded, and whether "min" or "max" is best.
+        runs: try only this many combinations, picked at random.
+        Everything else goes to submit(), e.g. provider, strategy or files.
+        """
+        from .sweep import Sweep, arguments, grid
+
+        name = name or f"{Path(script).stem}-{time.strftime('%m%d-%H%M%S')}"
+        settings = grid(space, runs, seed)
+        sweep = Sweep(self, name, [], metric, mode)
+        if any(j["spec"].get("sweep") == name for j in self._request("GET", "/jobs")):
+            raise NoosError(f"There is already a sweep called {name!r}. Continue it with open_sweep({name!r}).")
+        for values in settings:
+            label = " ".join([name, *(f"{k}={v}" for k, v in values.items())])
+            sweep.jobs.append(self.submit(script, args=[*args, *arguments(values)], name=label, sweep=name, **options))
+        return sweep
+
+    def open_sweep(self, name, metric="loss", mode="min"):
+        """An earlier sweep by its name, e.g. after restarting the notebook."""
+        from .sweep import Sweep
+
+        found = [Job(self, j["id"]) for j in self._request("GET", "/jobs") if j["spec"].get("sweep") == name]
+        if not found:
+            raise NoosError(f"No sweep is called {name!r}.")
+        return Sweep(self, name, found[::-1], metric, mode)
 
 
 class Job:

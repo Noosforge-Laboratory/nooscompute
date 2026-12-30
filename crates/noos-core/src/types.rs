@@ -59,6 +59,9 @@ pub struct JobSpec {
     /// Rented machine to use, by its name or its id on the GPUs page.
     #[serde(default)]
     pub machine: Option<String>,
+    /// Name shared by the runs of one hyperparameter sweep.
+    #[serde(default)]
+    pub sweep: Option<String>,
 }
 
 /// Newest first: the step number is zero-padded in the name.
