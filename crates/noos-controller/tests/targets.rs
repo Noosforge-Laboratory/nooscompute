@@ -261,6 +261,17 @@ async fn rented_machine_over_ssh() {
     w.post(&format!("/targets/{id}/trust"), json!({})).await;
     let t = w.target(&id).await;
     assert!(t["state"] == "ready" && t["selectable"] == true, "{t}");
+
+    // A server that ends while starting, e.g. because its port is taken, is noticed at once.
+    let python = w.home.join(".nooscompute/env/bin/python");
+    fs::create_dir_all(python.parent().unwrap()).unwrap();
+    fs::write(&python, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+    let began = std::time::Instant::now();
+    let (status, v) = w.post(&format!("/targets/{id}/connection"), json!({})).await;
+    assert!(!status.is_success() && began.elapsed() < Duration::from_secs(20), "{v} after {:?}", began.elapsed());
+    fs::remove_file(python).unwrap();
+
     assert_eq!(w.post("/targets/active", json!({"id": id})).await.0, StatusCode::OK);
     let (status, access) = w.post(&format!("/targets/{id}/connection"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{access}");
